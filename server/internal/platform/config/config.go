@@ -13,6 +13,7 @@ type Config struct {
 	TorrServerURL  string
 	JackettURL     string
 	JackettAPIKey  string
+	TranslateURL   string
 	AllowedOrigins []string
 	// Extra Host names the server answers to (LAN names and IPs are always allowed)
 	AllowedHosts []string
@@ -31,6 +32,7 @@ func Load() Config {
 		TorrServerURL:  getEnv("TORRSERVER_URL", "http://localhost:8090"),
 		JackettURL:     getEnv("JACKETT_URL", "http://localhost:9117"),
 		JackettAPIKey:  os.Getenv("JACKETT_API_KEY"),
+		TranslateURL:   os.Getenv("TRANSLATE_URL"), // empty: no offline subtitle translation
 		AllowedOrigins: splitList(os.Getenv("ALLOWED_ORIGINS")),
 		AllowedHosts:   splitList(os.Getenv("ALLOWED_HOSTS")),
 		TVAppKey:       strings.TrimSpace(os.Getenv("TV_APP_KEY")),

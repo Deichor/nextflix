@@ -150,6 +150,7 @@ rewritten.
 | `tvapp` | Serves the built webOS app (`tv/webos/`) | internal |
 | `mdns` | Announces `nextflix.local` on the LAN | 5353/udp |
 | `redis` | Backs the notification feed | internal |
+| `translate` | Translates subtitle lines offline (Mozilla's Firefox models) | internal |
 | `jackett` | Torrent indexer aggregator | 127.0.0.1:9117 |
 | `flaresolverr` | Solves Cloudflare challenges for Jackett | internal |
 | `torrserver` | Streams torrents over HTTP while they download | 127.0.0.1:8090, 41413 (peers) |

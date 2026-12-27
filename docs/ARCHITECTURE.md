@@ -6,7 +6,8 @@ in its own module on both sides; shared infrastructure lives in `platform/` (ser
 ```
 server/                     Go 1.27, gin, gorm + SQLite, go-redis v9   (module name: nextflix)
   cmd/nextflix/main.go      wiring only
-  internal/platform/        config, database, httpserver, cache, daylog, tmdb, upstream, torbox
+  internal/platform/        config, database, httpserver, cache, daylog, tmdb, upstream, torbox,
+                            localtranslate
   internal/modules/         profiles, progress, ratings, recommendations, top10, catalog, providers,
                             notifications, streaming, subtitles, segments, images, playbacklog
 web/                        Next.js 16 (App Router), React 19, TypeScript
@@ -15,7 +16,8 @@ web/                        Next.js 16 (App Router), React 19, TypeScript
   src/shared/               lib (api, profile, image), i18n, navigation, hooks, ui, types
 tv/webos/                   LG webOS app (Vite + React + TypeScript), see tv/webos/README.md
 tv/android/                 Android TV / Google TV app (Kotlin, Compose for TV, Media3), see tv/android/README.md
-deploy/                     docker-compose.yml, server.Dockerfile, web.Dockerfile, config/*.env.example
+deploy/                     docker-compose.yml, server.Dockerfile, web.Dockerfile, config/*.env.example,
+                            translate/ (offline subtitle translation service)
 scripts/                    check-backend.sh, check-frontend.sh, tidy-backend.sh, playback-log.sh, migrate-from-homeflix.sh,
                             subtitle-truth/ (subtitle timing measured against the speech, see its README)
 docs/                       this folder
@@ -27,7 +29,7 @@ docs/                       this folder
 
 | Package | Responsibility |
 |---|---|
-| `config` | Reads env: `PORT` (8252), `DATABASE_URL`, `REDIS_URL` (empty: no cache, no notifications), `TMDB_API_KEY`, `TORRSERVER_URL`, `JACKETT_URL`, `JACKETT_API_KEY`, `ALLOWED_ORIGINS`, `ALLOWED_HOSTS`, `TV_APP_KEY` |
+| `config` | Reads env: `PORT` (8252), `DATABASE_URL`, `REDIS_URL` (empty: no cache, no notifications), `TMDB_API_KEY`, `TORRSERVER_URL`, `JACKETT_URL`, `JACKETT_API_KEY`, `TRANSLATE_URL` (empty: no offline translation), `ALLOWED_ORIGINS`, `ALLOWED_HOSTS`, `TV_APP_KEY` |
 | `database` | SQLite open with pragmas and pool settings, `Migrate(db, models...)` |
 | `httpserver` | gin engine, logging/recovery, Host check against DNS rebinding (LAN names and IPs, hosts of `ALLOWED_ORIGINS` and `ALLOWED_HOSTS`; for Host `server`, i.e. the web container, the browser's Host from `X-Forwarded-Host`, none for SSR fetches), `Sec-Fetch-Site: cross-site` block (except LAN CORS origins, `Origin: null` with `?app_key=<TV_APP_KEY>` (the packaged webOS app), GET/HEAD without Origin from a webOS user agent (its images and video) and page navigations outside `/api/`), 1 MB body cap, timeout middleware (skips `/api/torrent-stream/`), CORS with LAN origin check (`Origin: null` only with the app key), gzip for JSON answers under `/api/` (`gzip.go`, registered last so CORS preflights are untouched; skips HEAD, `Range`, `/api/torrent-stream/` and anything that is not `application/json`, decided when the handler starts writing; pooled `compress/gzip` writers at `BestSpeed`), `Lang(c)` from `X-Lang` then `?x_lang=`, `ProfileID(c)` from `X-User-ID` then `?profile_id=` (header-less GETs skip the CORS preflight), `GET /api/health`, `http.Server` with graceful shutdown |
 | `cache` | go-redis v8 wrapper; a nil `*Cache` is valid and behaves as "no cache" |
@@ -35,6 +37,7 @@ docs/                       this folder
 | `tmdb` | TMDB HTTP client (v4 token as Bearer, on `upstream`), types, 24 h in-memory cache shared by catalog, providers and notifications; expired entries are kept 7 days and served when TMDB fails (see [DPI resilience](#dpi-resilience)) |
 | `upstream` | Resilient HTTP client for TMDB API, image CDN, the TMDB export files (search typo index) and subtitle providers: short timeouts, retries on a new connection, hedging (GETs), per-request budget, `Post` for repeatable POSTs (see [DPI resilience](#dpi-resilience)) |
 | `torbox` | TorBox debrid API client (`checkcached` in batches of 100, `createtorrent`, `mylist`, `requestdl`, `user/me`), Bearer key plus a `Nextflix/1.0` User-Agent (Cloudflare refuses default ones), HTTP/1.1 with short dial / TLS / header timeouts; the key never reaches an error message (see [Debrid](#debrid-torbox)) |
+| `localtranslate` | Client of the `translate` service: `Translate(ctx, from, to, lines)` gives one line back per line; `ErrUnavailable` when the service is off, busy, failing or has no model for the languages (see [Offline translation](#offline-translation-deploytranslate)) |
 
 ### Modules (`server/internal/modules/…`)
 
@@ -2066,6 +2069,28 @@ peers; buffered ahead 22 s of media after 10 s, 51 s after 20 s, 140 s after 30 
 1.9 GB range (≈ 18 min) after 90 s, then at the reader's pace. With a second torrent read at full speed next to it
 the playing one still got 20-24 MB/s (19 s ahead after 11 s, 72 s after 21 s), because that swarm was strong; with a
 weak playing swarm (3-5 active peers) the other torrents take the line, hence the playback priority.
+
+### Offline translation (`deploy/translate`)
+
+A small Node server without an account or internet access: `POST /translate` `{"from":"en","to":"tr","lines":[...]}`
+answers `{"lines":[...]}`, same count and order; `GET /health`. The engine is Bergamot in WebAssembly
+(`@browsermt/bergamot-translator` 0.4.9, MPL-2.0), the models are the ones Firefox uses
+([mozilla/translations](https://github.com/mozilla/translations), model files MPL-2.0).
+
+- `models.json` lists the model files (path, sha256; fetched and checked while the image builds) and the pairs the
+  service offers. A pair is a chain of one or two models, so Japanese to Turkish would be `["ja-en", "en-tr"]`. Every
+  model takes 200-430 MB in each worker, so raise `mem_limit` with the list.
+- One request at a time, 8 more wait, then 503. Two worker processes translate groups of 8 texts. The texts
+  of a group change each other's words a little, so the same line can come back different elsewhere; one text at a time
+  avoids that, but subtitles matched slightly worse. A worker that dies, or gives no answer in 30 s, is replaced and
+  its group tried once more. After 5 idle minutes the workers end.
+- Limits: 1 MiB body, 4,000 lines, 2,000 characters a line (413), 120 s a request including the wait (504).
+- A cue with several speakers ("- Yes. - No.", "-Yes. -No.") is translated one speaker at a time and joined with its own
+  dashes (`split` in `text.mjs`): given both, the model invents answers. A dash is a speaker's when it opens a line of
+  the cue, ends the cue, or, in a cue that opens with one, follows the end of a sentence. Hyphens, "9 - 5", "I thought -
+  never mind" and "-5" stay in their sentence.
+- `clean` repairs the output: dashes the source does not have are dropped ("Do not." gave "- Yapmayın."), music signs are
+  kept, and a text without a letter or digit comes back as it is. Markup is not understood: send plain text.
 
 ## Anime upscaling (web)
 
