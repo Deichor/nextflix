@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,7 +209,13 @@ func put(shown []liveCue, c liveCue) ([]liveCue, *liveCue) {
 	if k < len(shown) {
 		c.end = min(c.end, shown[k].start)
 	}
-	if k > 0 && shown[k-1].end > c.start+fillKept || c.end-c.start < fillMinCue {
+	kept := 0.0 // until when a line before it is shown
+	for j := k - 1; j >= 0 && shown[j].start == shown[k-1].start; j-- {
+		kept = max(kept, shown[j].end)
+	}
+	late := kept > c.start+fillKept
+	c.start = max(c.start, kept)
+	if late || c.end-c.start < fillMinCue {
 		return shown, nil
 	}
 	return slices.Insert(shown, k, c), &c
@@ -402,7 +409,7 @@ func (y *syncer) saveFill(key string, f *lineFill) {
 func (y *syncer) fillOf(inner, hash string, index int) fillInput {
 	in := fillInput{hash: hash, index: index}
 	key, err := syncKey(inner, hash, index)
-	if err != nil {
+	if _, lang, _, bad := decodeID(inner); err != nil || bad != nil || lang != linesLang {
 		return in
 	}
 	in.inner = servedBy(inner, y.meta(key))
@@ -497,7 +504,11 @@ func (y *syncer) fillLines(ctx context.Context, in fillInput) (*lineFill, error)
 	var got []fillLine
 	shown, got = g.fromOwn(in, shown)
 	f.Lines = append(f.Lines, got...)
-	for _, alt := range y.alternatives(in.hash, in.index, in.inner) {
+	alts := y.alternatives(in.hash, in.index, in.inner)
+	slices.SortStableFunc(alts, func(a, b string) int {
+		return cmp.Compare(y.patternOf(b, in.hash, in.index), y.patternOf(a, in.hash, in.index))
+	})
+	for _, alt := range alts {
 		if len(g.open(shown)) == 0 {
 			break
 		}
@@ -517,7 +528,8 @@ func (y *syncer) fillLines(ctx context.Context, in fillInput) (*lineFill, error)
 		if c.end-c.start < fillMinCue {
 			c.end = c.start + fillMinCue
 		}
-		if _, room := put(shown, c); room != nil {
+		var room *liveCue
+		if shown, room = put(shown, c); room != nil {
 			f.Lines = append(f.Lines, fillLine{Start: room.start, End: room.end, Text: l.Text, Offline: g.tr[l.Text]})
 		}
 	}
@@ -578,9 +590,13 @@ func (y *syncer) provenCues(ctx context.Context, hash string, index int, film *l
 		return nil, err
 	}
 	start := time.Now()
-	p, _ := y.placeSub(ctx, hash, index, film, base, nil)
+	_, lang, _, _ := decodeID(alt)
+	p, _ := y.placeSub(ctx, hash, index, film, base, lang == linesLang, nil)
 	if !p.proven {
 		logLines(alt, hash, index, "not proven: "+p.why, p, start)
+		if lang != linesLang && ctx.Err() == nil {
+			y.noteTry(key, linesTry{final: true, speech: -1}) // the file's lines do not change
+		}
 		return nil, ctx.Err()
 	}
 	y.storeLines(key, alt, hash, index, base, syncMeta{State: syncStateProven}, p, start)

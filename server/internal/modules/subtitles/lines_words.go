@@ -20,7 +20,9 @@ import (
 const (
 	linesTextShare  = 0.5  // share of an English subtitle proven on the file's own English lines to count
 	linesTextEnough = 0.8  // of the file's lines with a text: no more sources, and enough to refuse a subtitle
-	linesTextMax    = 4    // English provider subtitles downloaded for one file
+	linesTextMax    = 4    // English provider subtitles used for one file...
+	linesTextTries  = 10   // ...out of this many different ones looked at...
+	linesTextLooks  = 16   // ...and this many in all: sites share their files
 	linesTextLong   = 1000 // characters: not a line of dialogue
 )
 
@@ -170,8 +172,8 @@ func (g *textGather) lines() []lineText {
 	return out
 }
 
-// add puts the proven lines of an English subtitle where no source before had one.
-func (g *textGather) add(name string, vtt []byte) {
+// add puts the proven lines of an English subtitle where no source before had one; false: it had none.
+func (g *textGather) add(name string, vtt []byte) bool {
 	cues := aiCues(vtt)
 	starts := make([]float64, len(cues))
 	for i, c := range cues {
@@ -179,7 +181,7 @@ func (g *textGather) add(name string, vtt []byte) {
 	}
 	f := lineclock.Fit(starts, g.onto)
 	if f.Share < linesTextShare {
-		return
+		return false
 	}
 	mine := map[int]lineText{}
 	for i, m := range f.Lines {
@@ -206,6 +208,7 @@ func (g *textGather) add(name string, vtt []byte) {
 	if len(mine) > 0 {
 		g.from = append(g.from, name)
 	}
+	return len(mine) > 0
 }
 
 // nearestAt is the index of the value of sorted s nearest to t.
@@ -221,30 +224,7 @@ func nearestAt(s []float64, t float64) int {
 // English track when its text is on disk, English files of the torrent, English provider subtitles
 // (OpenSubtitles only from disk), at last the extraction of the own track where that is cheap.
 func (y *syncer) gatherTexts(ctx context.Context, hash string, index int, g *textGather) {
-	list := y.listOf(syncFileKey(hash, index))
-	var embedded, torrent, provider []string
-	sortTexts := func(subs []Sub) {
-		for _, s := range subs {
-			if s.Language != "en" || s.Forced {
-				continue
-			}
-			inner, _, _, wrapped := unwrapSyncID(s.ID)
-			switch {
-			case s.Source == SourceAI:
-			case s.Source == SourceEmbedded:
-				if h, i, _, err := embeddedRef(refOf(s.ID)); err == nil && h == strings.ToLower(hash) && i == index {
-					embedded = append(embedded, s.ID)
-				}
-			case s.Source == SourceTorrent:
-				torrent = append(torrent, s.ID)
-			case wrapped:
-				provider = append(provider, inner)
-			default:
-				provider = append(provider, s.ID)
-			}
-		}
-	}
-	sortTexts(list)
+	embedded, torrent, provider := englishIDs(y.listOf(syncFileKey(hash, index)), hash, index)
 
 	for _, id := range embedded {
 		if !y.svc.hasFile(id) {
@@ -270,25 +250,24 @@ func (y *syncer) gatherTexts(ctx context.Context, hash string, index int, g *tex
 		}
 	}
 	if len(provider) == 0 && !g.enough() {
-		// The list may hold no English: nobody asked for it
-		if t := y.titleOf(hash, index); t.TmdbID > 0 {
-			sortTexts(y.svc.list(ctx, Query{TmdbID: t.TmdbID, MediaType: t.MediaType, Season: t.Season, Episode: t.Episode,
-				Langs: []string{"en"}}, linesListWait, []string{}))
-		}
+		provider = y.searchEnglish(ctx, hash, index)
 	}
-	downloads := 0
-	for _, id := range provider {
-		if g.enough() || ctx.Err() != nil {
-			break
+	// Files on disk count like downloads: the text does not depend on what was opened before
+	seen := map[string]bool{}
+	for used, looks, k := 0, 0, 0; k < len(provider) && used < linesTextMax && looks < linesTextLooks && len(seen) < linesTextTries &&
+		!g.enough() && ctx.Err() == nil; k++ {
+		id := provider[k]
+		if source, _, _, err := decodeID(id); err != nil || source == SourceOpenSubtitles && !y.svc.hasFile(id) {
+			continue
 		}
-		if !y.svc.hasFile(id) {
-			if source, _, _, err := decodeID(id); err != nil || source == SourceOpenSubtitles || downloads == linesTextMax {
-				continue
-			}
-			downloads++
+		looks++
+		b, err := y.svc.File(ctx, id)
+		if err != nil || seen[string(b)] {
+			continue
 		}
-		if b, err := y.svc.File(ctx, id); err == nil {
-			g.add(shortSubID(id), b)
+		seen[string(b)] = true
+		if g.add(shortSubID(id), b) {
+			used++
 		}
 	}
 	// A file that does not play yet is not read as a whole beside the playing one
@@ -302,25 +281,61 @@ func (y *syncer) gatherTexts(ctx context.Context, hash string, index int, g *tex
 	}
 }
 
+// englishIDs are the English subtitles of a list, best first: the file's own tracks, files of its torrent
+// and those of the providers.
+func englishIDs(subs []Sub, hash string, index int) (embedded, torrent, provider []string) {
+	for _, s := range subs {
+		if s.Language != "en" || s.Forced {
+			continue
+		}
+		switch s.Source {
+		case SourceAI:
+		case SourceEmbedded:
+			if h, i, _, err := embeddedRef(refOf(s.ID)); err == nil && h == strings.ToLower(hash) && i == index {
+				embedded = append(embedded, s.ID)
+			}
+		case SourceTorrent:
+			torrent = append(torrent, s.ID)
+		default:
+			provider = append(provider, rawSubID(s.ID))
+		}
+	}
+	return embedded, torrent, provider
+}
+
 const linesListWait = 20 * time.Second
+
+// searchEnglish asks the providers for English subtitles: the file's list may hold none, nobody asked for them.
+func (y *syncer) searchEnglish(ctx context.Context, hash string, index int) []string {
+	t := y.titleOf(hash, index)
+	if t.TmdbID <= 0 {
+		return nil
+	}
+	_, _, ids := englishIDs(y.svc.list(ctx, Query{TmdbID: t.TmdbID, MediaType: t.MediaType, Season: t.Season, Episode: t.Episode,
+		Langs: []string{"en"}}, linesListWait, []string{}), hash, index)
+	return ids
+}
+
+// offlineLines are the offline translations of a file's lines, by their English text.
+type offlineLines struct {
+	Version int               `json:"version"`
+	Lines   map[string]string `json:"lines"`
+}
+
+func (y *syncer) translated(fk string) (kept offlineLines) {
+	if b, ok := y.svc.files.read(linesKind, linesLang+"|"+fk, ".json", 0); ok {
+		_ = json.Unmarshal(b, &kept)
+	}
+	if kept.Version != linesVersion || kept.Lines == nil {
+		kept = offlineLines{linesVersion, map[string]string{}}
+	}
+	return kept
+}
 
 // translateLines gives the Turkish of every line. Translations are kept on disk per file and text,
 // so only texts that are new are translated.
 func (y *syncer) translateLines(ctx context.Context, fk string, tr Translator, lines []lineText) ([]string, error) {
-	type file struct {
-		Version int               `json:"version"`
-		Lines   map[string]string `json:"lines"`
-	}
-	load := func() (kept file) {
-		if b, ok := y.svc.files.read(linesKind, linesLang+"|"+fk, ".json", 0); ok {
-			_ = json.Unmarshal(b, &kept)
-		}
-		if kept.Version != linesVersion || kept.Lines == nil {
-			kept = file{linesVersion, map[string]string{}}
-		}
-		return kept
-	}
-	kept := load()
+	kept := y.translated(fk)
 	var fresh []string
 	asked := map[string]bool{}
 	for _, l := range lines {
@@ -339,9 +354,12 @@ func (y *syncer) translateLines(ctx context.Context, fk string, tr Translator, l
 			return nil, fmt.Errorf("%d translations for %d lines", len(got), len(fresh))
 		}
 		y.lines.store.Lock()
-		kept = load() // another job may have added some
+		kept = y.translated(fk) // another job may have added some
 		for i, s := range got {
-			kept.Lines[fresh[i]] = s
+			// A line reads differently with others around it: the first one stays, results were made with it
+			if _, ok := kept.Lines[fresh[i]]; !ok {
+				kept.Lines[fresh[i]] = s
+			}
 		}
 		y.writeLines(linesLang+"|"+fk, kept)
 		y.lines.store.Unlock()

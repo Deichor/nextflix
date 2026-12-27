@@ -137,3 +137,6 @@ func voices(tracks []Track, exclude []string) []*voice {
 	}
 	return out
 }
+
+// Whole reports whether a track can follow the whole film.
+func Whole(t Track) bool { return len(voices([]Track{t}, nil)) == 1 }

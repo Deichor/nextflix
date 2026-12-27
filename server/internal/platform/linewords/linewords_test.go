@@ -336,3 +336,31 @@ func TestLongGapNotCarried(t *testing.T) {
 		}
 	}
 }
+
+func TestSaid(t *testing.T) {
+	file := talk(3, 400)
+	sub := moved(file, func(x float64) float64 { return x + .6 })
+	sub[50].Text = "zzz qqq xxx"
+	right := 0
+	for i, m := range Said(sub, file) {
+		switch {
+		case m.File == i && m.Score >= .5:
+			right++
+		case m.File >= 0 && file[m.File].Text != file[i].Text:
+			t.Errorf("line %d is taken for %d", i, m.File)
+		case i == 50 && m.File >= 0:
+			t.Error("words nobody says have a line")
+		}
+	}
+	if right < len(file)*8/10 {
+		t.Errorf("%d of %d lines known", right, len(file))
+	}
+	for _, m := range Said(sub, moved(file, func(x float64) float64 { return x + 60 })) {
+		if m.File >= 0 {
+			t.Fatal("a line a minute away")
+		}
+	}
+	if len(Said(nil, file)) != 0 || Said(sub[:1], nil)[0].File >= 0 {
+		t.Error("nothing to compare")
+	}
+}

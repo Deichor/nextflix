@@ -15,9 +15,11 @@ import (
 // titles (not one line proven).
 const (
 	linesMinPattern   = 0.20 // share of the subtitle the pattern must find to speak at all
-	linesPatternAlone = 0.97 // placed by the pattern alone: the words are not asked
-	linesMinPlaced    = 0.90 // of the lines, for the state "proven"
+	linesPatternAlone = 0.97 // placed by the pattern alone: the words are not asked...
+	linesPatternOwn   = 0.80 // ...when it proves this much itself; carried lines may have an error of their own
+	linesMinPlaced    = 0.80 // of the lines, for the state "proven"; foreign subtitles reached 11 %
 	linesAgree        = 0.35 // seconds the two proofs may differ on a line
+	linesAgreeOther   = 1.0  // the same when the pattern is another track's: its language splits lines elsewhere
 	linesMaxConflicts = 0.05 // of the lines both speak about
 	linesCarryShift   = 0.30 // two proven lines this close in shift carry the lines between them
 	linesCarrySpan    = 120.0
@@ -28,6 +30,7 @@ const (
 // lineBase is what a file's own tracks say about its lines (a usable lineFilm).
 type lineBase struct {
 	starts []float64
+	others [][]float64 // lineFilm.Others
 	doubt  []lineclock.Span
 	end    float64 // of the file, 0 unknown
 }
@@ -53,6 +56,11 @@ func (p linePlacing) share() float64 {
 	return float64(len(p.cues)) / float64(p.total)
 }
 
+// alone reports whether the pattern said enough: the words are not needed.
+func (p linePlacing) alone() bool {
+	return p.proven && p.share() >= linesPatternAlone && p.pattern >= linesPatternOwn
+}
+
 // placeLines places the cues on the file. words are the file's own lines in the subtitle's language
 // (nil: not asked or none there); whole: they cover enough of the file to speak against a subtitle.
 func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole bool) linePlacing {
@@ -71,7 +79,7 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		starts[k] = cues[i].start
 	}
 
-	fit := lineclock.Fit(starts, base.starts)
+	fit, track := patternFit(starts, base)
 	p.pattern = fit.Share
 	pattern := fit.Share >= linesMinPattern
 	var by linewords.Result
@@ -99,6 +107,10 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 	doubtful := func(t float64) bool {
 		return slices.ContainsFunc(base.doubt, func(s lineclock.Span) bool { return t >= s.From && t <= s.To })
 	}
+	agree := linesAgree
+	if track != nil {
+		agree = linesAgreeOther
+	}
 	at := make([]float64, len(cues))
 	const (
 		open = iota
@@ -113,7 +125,7 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		switch {
 		case a && b:
 			both++
-			if math.Abs(fit.Lines[k].At-by.Lines[k].Start) > linesAgree {
+			if math.Abs(fit.Lines[k].At-by.Lines[k].Start) > agree {
 				p.conflicts++
 				state[k] = conflict
 				continue
@@ -177,11 +189,31 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		case placed && base.end > 0 && at[k] >= base.end:
 			p.pastEnd++
 			p.unplaced = append(p.unplaced, i)
-		case !placed || at[k] < 0 || doubtful(at[k]):
+		case !placed || at[k] < 0:
 			p.unplaced = append(p.unplaced, i)
 		default:
 			kept = append(kept, k)
 		}
+	}
+	p.fit = lineFit(kept, starts, at, rate)
+	{
+		where, lines, fixed := make([]float64, len(kept)), make([]liveCue, len(kept)), make([]bool, len(kept))
+		for n, k := range kept {
+			where[n], lines[n], fixed[n] = at[k], cues[order[k]], pattern && fit.Lines[k].Proven || doubtful(at[k])
+		}
+		if !pattern {
+			track = nil
+		}
+		var still []int
+		for n, keep := range exactLines(where, lines, fixed, base.starts, track, words) {
+			k := kept[n]
+			if at[k] = where[n]; keep {
+				still = append(still, k)
+			} else {
+				p.unplaced = append(p.unplaced, order[k])
+			}
+		}
+		kept = still
 	}
 	slices.Sort(p.unplaced)
 	for n, k := range kept {
@@ -200,7 +232,6 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		}
 		p.cues = append(p.cues, liveCue{start: at[k], end: end, text: c.text})
 	}
-	p.fit = lineFit(kept, starts, at, rate)
 
 	switch {
 	case len(p.cues) == 0:
@@ -213,6 +244,21 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		p.proven = true
 	}
 	return p
+}
+
+// patternFit fits a subtitle on the base or, where more of it is found, on a track that is on its time: a
+// translation has the lines of the track it was made from. track is that one, nil for the base.
+func patternFit(starts []float64, base lineBase) (fit lineclock.Fitted, track []float64) {
+	fit = lineclock.Fit(starts, base.starts)
+	for _, o := range base.others {
+		if fit.Share >= linesPatternAlone {
+			break
+		}
+		if f := lineclock.Fit(starts, o); f.Share > fit.Share {
+			fit, track = f, o
+		}
+	}
+	return fit, track
 }
 
 const lineNoLength = 2.0 // seconds, for a cue whose own end is broken

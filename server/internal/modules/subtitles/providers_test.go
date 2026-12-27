@@ -184,6 +184,8 @@ func TestSubDLSearchAndDownload(t *testing.T) {
 			 {"release_name":"Show.S02E05.1080p.WEB-DL-NTb","language":"TR","url":"/subtitle/500-600.zip","season":2,"episode":5,"hi":false,"fps":"23.976"},
 			 {"release_name":"Show.S02E06","language":"TR","url":"/subtitle/700-800.zip","season":2,"episode":6},
 			 {"release_name":"evil","language":"TR","url":"https://evil.example/x.zip","season":2,"episode":5}]}`)
+		case r.Header.Get("X-Api-Key") != "SDL":
+			http.Error(w, `{"error":"download_token_required"}`, http.StatusForbidden)
 		case r.URL.Path == "/subtitle/100-200.zip":
 			w.Write(pack)
 		case r.URL.Path == "/subtitle/300/f5":
@@ -222,17 +224,36 @@ func TestSubDLSearchAndDownload(t *testing.T) {
 
 	// The season pack is downloaded as zip and the episode is picked from it.
 	_, lang, ref, _ := decodeID(byRelease["Show.S02.1080p.WEB-DL"].ID)
-	raw, name, err := d.fetch(context.Background(), ref, lang)
+	raw, name, err := d.fetch(context.Background(), ref, lang, Settings{SubDLAPIKey: "SDL"})
 	if err != nil || name != "Show.S02E05.1080p.WEB.tr.srt" || !strings.Contains(string(raw), "Merhaba") {
 		t.Fatalf("pack: %v %q", err, name)
 	}
 	_, lang, ref, _ = decodeID(unpacked.ID)
-	raw, _, err = d.fetch(context.Background(), ref, lang)
+	raw, _, err = d.fetch(context.Background(), ref, lang, Settings{SubDLAPIKey: "SDL"})
 	if err != nil || !strings.Contains(string(raw), "Merhaba") {
 		t.Fatalf("raw: %v", err)
 	}
-	if _, _, err := d.fetch(context.Background(), "https://evil.example/x.zip", "tr"); err == nil {
+	if _, _, err := d.fetch(context.Background(), "https://evil.example/x.zip", "tr", Settings{SubDLAPIKey: "SDL"}); err == nil {
 		t.Fatal("foreign URL accepted")
+	}
+}
+
+func TestSubDLKeyStaysWithSubDL(t *testing.T) {
+	var got atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.Header.Get("X-Api-Key"))
+		io.WriteString(w, sampleSRT)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The same machine by another name
+		http.Redirect(w, r, strings.Replace(other.URL, "127.0.0.1", "localhost", 1)+"/x", http.StatusFound)
+	}))
+	defer srv.Close()
+	d := newSubDL(srv.URL, srv.URL, newSubDLClient())
+	_, _, err := d.fetch(context.Background(), "/subtitle/1/2|x.srt", "tr", Settings{SubDLAPIKey: "SECRETKEY"})
+	if key, asked := got.Load().(string); err != nil || !asked || key != "" {
+		t.Fatalf("err %v, asked %v, the other site got the key: %v", err, asked, key != "")
 	}
 }
 

@@ -255,7 +255,7 @@ func (y *syncer) startOwn(id, key, hash string, index int, pre bool) {
 	}
 	if t, tried := y.lastTry(key); tried && time.Since(t.at) < syncRetryAfter {
 		f := y.knownFilm(syncFileKey(hash, index))
-		if t.speech < 0 || f == nil || !f.usable() && len(y.speechPairs(hash, index, f)) <= t.speech {
+		if t.speech < 0 || f == nil || !f.usable() && len(y.heardWith(hash, index, f)) <= t.speech {
 			return
 		}
 	}
@@ -266,21 +266,9 @@ func (y *syncer) startOwn(id, key, hash string, index int, pre bool) {
 
 func (y *syncer) checkOwnSub(ctx context.Context, id, key, hash string, index int) (linesTry, error) {
 	again := linesTry{speech: -1}
-	film, err := y.lineFilm(ctx, hash, index)
-	if err != nil {
-		return again, err
-	}
-	if film.State == linesUnchecked && !film.Checked {
-		ok, n := y.checkFilm(hash, index, film)
-		if !ok {
-			return linesTry{speech: n}, nil
-		}
-		if film, err = y.lineFilm(ctx, hash, index); err != nil {
-			return again, err
-		}
-	}
-	if !film.usable() {
-		return linesTry{final: true, speech: -1}, nil
+	film, t, err := y.readyFilm(ctx, "own "+shortSubID(id), hash, index)
+	if film == nil {
+		return t, err
 	}
 	var cues []liveCue
 	source, ref, _ := y.ownSub(id)
@@ -369,7 +357,7 @@ func (s *Service) withOwn(ctx context.Context, id string, a FileAnswer, t float6
 		}
 		return a
 	}
-	a.Proven = provenYes
+	a = y.provenOn(a, hash, index)
 	if v.State == ownFits {
 		return a
 	}

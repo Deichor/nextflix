@@ -13,6 +13,7 @@ import (
 // What an answer says about the proof (X-Subtitle-Proven).
 const (
 	provenYes      = "yes"
+	provenPart     = "part" // its lines have the file's times, but some of those are not confirmed
 	provenChecking = "checking"
 	provenNo       = "no"
 )
@@ -79,15 +80,19 @@ func (y *syncer) startLinesJob(flight, key, id, hash string, index int, pre bool
 		if t.done || pre && ctx.Err() != nil { // no room or no time before the file played: its first request tries again
 			return nil, err
 		}
-		t.at = time.Now()
-		y.lines.mu.Lock()
-		if len(y.lines.tried) > 5000 {
-			clear(y.lines.tried)
-		}
-		y.lines.tried[key] = t
-		y.lines.mu.Unlock()
+		y.noteTry(key, t)
 		return nil, err
 	})
+}
+
+func (y *syncer) noteTry(key string, t linesTry) {
+	t.at = time.Now()
+	y.lines.mu.Lock()
+	defer y.lines.mu.Unlock()
+	if len(y.lines.tried) > 5000 {
+		clear(y.lines.tried)
+	}
+	y.lines.tried[key] = t
 }
 
 // lastTry is the job of a result that ended without one, false when none ran.
@@ -118,9 +123,34 @@ func (y *syncer) linesWanted(inner, hash string, index int) (string, bool) {
 			return key, true
 		}
 		f := y.knownFilm(syncFileKey(hash, index))
-		return key, f == nil || f.usable() || len(y.speechPairs(hash, index, f)) > t.speech
+		return key, f == nil || f.usable() || t.retry && time.Since(t.at) > syncRetryAfter || len(y.heardWith(hash, index, f)) > t.speech
 	}
 	return key, time.Since(t.at) > syncRetryAfter
+}
+
+// provenOn says of an answer whose lines have the file's times how much of those is confirmed by now. The lines do
+// not depend on it: they stay where they are when more is.
+func (y *syncer) provenOn(a FileAnswer, hash string, index int) FileAnswer {
+	fk := syncFileKey(hash, index)
+	f := y.knownFilm(fk)
+	if f != nil && f.outside() {
+		y.checkFilm(hash, index, f)
+		f = y.knownFilm(fk)
+	}
+	switch {
+	case f == nil:
+		a.Proven, a.unsettled = provenPart, true
+	case f.outside():
+		a.Proven, a.unsettled = provenPart, true
+		if y.svc.flights.running(hearingFlight(fk)) || y.moreSpeech(hash, index) {
+			a.Proven = provenChecking
+		}
+	case len(f.Doubt) > 0:
+		a.Proven = provenPart
+	default:
+		a.Proven = provenYes
+	}
+	return a
 }
 
 // pretimeLines is startLines for a file that does not play yet (pretimeOne).
@@ -151,8 +181,7 @@ func (y *syncer) untilProven(key, inner, hash string, index int, base []byte, a 
 		}
 	}
 	if a.lines {
-		a.Proven = provenYes
-		return a
+		return y.provenOn(a, hash, index)
 	}
 	a.Proven = provenNo
 	t, _ := y.lastTry(key)
@@ -180,9 +209,14 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 		return again, err
 	}
 	for film.State == linesUnchecked && !film.Checked {
-		ok, n := y.checkFilm(hash, index, film)
+		ok, n, why := y.checkFilm(hash, index, film)
 		if !ok && !y.svc.flights.running("sync|"+key) {
-			return linesTry{speech: n}, nil
+			if y.readHearing(ctx, hash, index, film) {
+				continue
+			}
+			log.Printf("subtitles: lines of %s on %s:%d wait: its base is not confirmed, %s id=%s", shortSubID(inner), hash[:8], index, why,
+				syncLogID(inner, hash, index))
+			return linesTry{speech: n, retry: y.recentlyFailed(heardFailed(syncFileKey(hash, index)))}, nil
 		}
 		if !ok {
 			// The timing by the speech reads it now
@@ -197,10 +231,12 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 		}
 	}
 	if !film.usable() {
+		log.Printf("subtitles: lines of %s on %s:%d: nothing to prove them with: %s id=%s", shortSubID(inner), hash[:8], index, film.Why,
+			syncLogID(inner, hash, index))
 		return linesTry{final: true}, nil
 	}
 
-	p, w := y.placeSub(ctx, hash, index, film, base, func() { y.askWords(key, true) })
+	p, w := y.placeSub(ctx, hash, index, film, base, true, func() { y.askWords(key, true) })
 	defer y.askWords(key, false)
 	if p.proven {
 		y.storeLines(key, inner, hash, index, base, syncMeta{State: syncStateProven}, p, start)
@@ -230,8 +266,9 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 	return again, ctx.Err()
 }
 
-// placeSub places a subtitle by its pattern and, when that leaves lines open (open is called), by the words too.
-func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lineFilm, sub []byte, open func()) (linePlacing, fileWords) {
+// placeSub places a subtitle by its pattern and, when that leaves lines of a Turkish one open (open is called), by
+// the words too.
+func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lineFilm, sub []byte, turkish bool, open func()) (linePlacing, fileWords) {
 	cues := vttCues(sub)
 	place := func(words []linewords.Line, whole bool) linePlacing {
 		y.lines.sem <- struct{}{}
@@ -239,7 +276,7 @@ func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lin
 		return placeLines(cues, film.base(), words, whole)
 	}
 	p := place(nil, false)
-	if p.proven && p.share() >= linesPatternAlone {
+	if p.alone() || !turkish {
 		return p, fileWords{}
 	}
 	if open != nil {

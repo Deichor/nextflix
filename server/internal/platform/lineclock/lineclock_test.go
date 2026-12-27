@@ -90,6 +90,27 @@ func TestAgreeingTracksMakeABase(t *testing.T) {
 	}
 }
 
+func TestTracksOnTheBasesTime(t *testing.T) {
+	film := speech(4, 1200)
+	var split []float64 // other lines but for a few scenes
+	for i, x := range film {
+		if i%200 > 30 && i%2 == 0 {
+			x += .9
+		}
+		split = append(split, x)
+	}
+	drifting := make([]float64, len(film))
+	for i, x := range film {
+		drifting[i] = x + .45*float64(i)/float64(len(film))
+	}
+	s := Build([]Track{text(2, "eng", film), text(3, "ger", translated(5, film)), text(4, "fre", translated(6, film)),
+		text(5, "ita", split), text(6, "pol", moved(translated(7, film), .3)), text(7, "rum", drifting)})
+	check(t, s, Confirmed)
+	if !slices.Equal(s.OnTime, []int{3, 4, 5}) || !slices.Contains(s.Agree, 6) || slices.Contains(s.Agree, 5) {
+		t.Fatalf("base %d, on time %v, agree %v", s.Base, s.OnTime, s.Agree)
+	}
+}
+
 func TestDisagreement(t *testing.T) {
 	film := speech(1, 1200)
 	// The base has a scene the others do not: from line 1170 on everything of theirs is 20 s earlier.

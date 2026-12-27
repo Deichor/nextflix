@@ -75,6 +75,7 @@ type Skeleton struct {
 	Seconded  float64 // share at least one voter agrees with; all there is to go by when Unconfirmed
 	Doubtful  float64 // share of the base's lines in doubt
 	Agree     []int   // Track.Numbers of the voters that agree and never object
+	OnTime    []int   // ...of those that never object and are on the base's time all through the film; they may split its lines another way
 }
 
 const (
@@ -83,6 +84,11 @@ const (
 
 	minSeen  = .6
 	maxDoubt = .05
+
+	onTimeSeen = 3  // stretches a track must agree with the base in, spread over...
+	onTimeSpan = .6 // ...this share of the film, to be on its time...
+	onTimeOff  = .2 // ...with no more than this many seconds between them, in the middle of...
+	onTimeMid  = 5  // ...this many stretches in a row
 
 	// maxWork, in lines times voters, ends the search on files made to keep it busy. The heaviest of
 	// 1,700 real files has 15 million.
@@ -103,7 +109,7 @@ type verdict struct {
 	contested      float64 // share of the base at least one voter objects to
 	voters         int
 	doubt          []bool
-	agree          []*voice
+	agree, onTime  []*voice
 }
 
 // judge lets the voters judge q, stretch by stretch.
@@ -123,7 +129,8 @@ func judge(q *voice, voters []*voice) verdict {
 			continue
 		}
 		r.voters++
-		agreed, objected := 0, 0
+		agreed, objected, first, last := 0, 0, 0, 0
+		var offsets []float64
 		for g := range stretches {
 			s := min(g*step, len(q.s)-window)
 			w := q.s[s : s+window]
@@ -135,14 +142,24 @@ func judge(q *voice, voters []*voice) verdict {
 			case !ok || float64(v.n) < need || float64(v.n-v.next) < gap:
 			case math.Abs(v.offset) <= aligned:
 				yes[g]++
-				agreed++
+				if agreed++; agreed == 1 {
+					first = g
+				}
+				last = g
+				offsets = append(offsets, v.offset)
 			default:
 				no[g] = append(no[g], objection{o.lang, v.offset})
 				objected++
 			}
 		}
-		if objected == 0 && float64(agreed) >= float64(stretches)*.3 {
+		if objected > 0 {
+			continue
+		}
+		if float64(agreed) >= float64(stretches)*.3 {
 			r.agree = append(r.agree, o)
+		}
+		if agreed >= onTimeSeen && float64(last-first) >= float64(stretches)*onTimeSpan && steady(offsets) {
+			r.onTime = append(r.onTime, o)
 		}
 	}
 	// One track can be wrong by itself; two languages that name the same other offset are not.
@@ -181,6 +198,17 @@ func judge(q *voice, voters []*voice) verdict {
 		r.score++
 	}
 	return r
+}
+
+// steady reports whether a track with these offsets, stretch after stretch, stays on the base's time.
+func steady(offsets []float64) bool {
+	n := min(onTimeMid, len(offsets))
+	for i := range len(offsets) - n + 1 {
+		if math.Abs(median(slices.Clone(offsets[i:i+n]))) > onTimeOff {
+			return false
+		}
+	}
+	return true
 }
 
 // pick judges the candidates, English and long ones first, and takes the best. One text and one
@@ -249,6 +277,9 @@ func Build(tracks []Track, exclude ...string) Skeleton {
 	}
 	for _, v := range b.agree {
 		s.Agree = append(s.Agree, v.number)
+	}
+	for _, v := range b.onTime {
+		s.OnTime = append(s.OnTime, v.number)
 	}
 	lines := make([]Line, len(b.base.marks))
 	for i, m := range b.base.marks {

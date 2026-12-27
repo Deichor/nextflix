@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -140,7 +141,7 @@ func TestSubDLRetriesResetsAndHidesKey(t *testing.T) {
 		t.Fatalf("search: %v %d", err, len(items))
 	}
 	_, lang, ref, _ := decodeID(items[0].ID)
-	raw, _, err := d.fetch(context.Background(), ref, lang)
+	raw, _, err := d.fetch(context.Background(), ref, lang, Settings{SubDLAPIKey: "SECRETKEY"})
 	if err != nil || !strings.Contains(string(raw), "Merhaba") {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -155,6 +156,53 @@ func TestSubDLRetriesResetsAndHidesKey(t *testing.T) {
 	_, err = d.search(context.Background(), Query{TmdbID: 1, MediaType: "movie", Langs: []string{"tr"}}, Settings{SubDLAPIKey: "SECRETKEY"})
 	if err == nil || !isTemporary(err) || strings.Contains(err.Error(), "SECRETKEY") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A 500 or a page instead of the archive is asked for once more, with the form of a new page.
+func TestTurkceAltyaziAsksOnceMore(t *testing.T) {
+	good := makeZip(t, map[string]string{"x.srt": sampleSRT})
+	for _, c := range []struct {
+		name  string
+		bad   func(w http.ResponseWriter)
+		fails int
+		posts int32
+		ok    bool
+	}{
+		{"500 once", func(w http.ResponseWriter) { w.WriteHeader(500) }, 1, 2, true},
+		{"no archive once", func(w http.ResponseWriter) { io.WriteString(w, "<html>busy</html>") }, 1, 2, true},
+		{"500 always", func(w http.ResponseWriter) { w.WriteHeader(500) }, 99, 2, false},
+		{"404", func(w http.ResponseWriter) { w.WriteHeader(404) }, 1, 1, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var pages, posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					token := fmt.Sprintf("%032x", pages.Add(1))
+					io.WriteString(w, strings.NewReplacer("ALTID", "746685", "0182a47dfc770f0eddd32038fa48d7c5", token).Replace(taDetailPage))
+					return
+				}
+				r.ParseForm()
+				if want := fmt.Sprintf("%032x", pages.Load()); r.Form.Get("sidid") != want {
+					t.Errorf("token %q, want the newest page's", r.Form.Get("sidid"))
+				}
+				if posts.Add(1) <= int32(c.fails) {
+					c.bad(w)
+					return
+				}
+				w.Write(good)
+			}))
+			defer srv.Close()
+			ta := newTurkceAltyazi(srv.URL, "", diskCache{dir: t.TempDir()})
+			ta.gap = 0
+			raw, _, err := ta.fetch(context.Background(), "746685|/sub/746685/inception1.html|0|0|0", "tr")
+			if (err == nil) != c.ok || c.ok && !strings.Contains(string(raw), "Merhaba") {
+				t.Errorf("err %v", err)
+			}
+			if posts.Load() != c.posts || pages.Load() != c.posts {
+				t.Errorf("%d downloads of %d pages, want %d", posts.Load(), pages.Load(), c.posts)
+			}
+		})
 	}
 }
 

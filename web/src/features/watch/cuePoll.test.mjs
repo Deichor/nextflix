@@ -56,6 +56,11 @@ test('proven is a final state, yes and no end the asking, checking goes on', () 
   // No header (an older server) or an unknown value: the timing alone counts
   assert.equal(finalCues({ partial: false, sync: 'synced', proven: undefined }), true);
   assert.equal(finalCues({ partial: false, sync: 'live', proven: 'maybe' }), false);
+  // Proven lines, some of whose times nobody confirmed: final, and not marked as unproven
+  for (const sync of ['proven', 'replaced', 'original']) {
+    assert.equal(cuePollMs({ partial: false, sync, proven: 'part' }), null, sync);
+    assert.notEqual(provenState({ sync, proven: 'part' }), 'no', sync);
+  }
 });
 
 test('provenState: what the menu and the switch go by', () => {

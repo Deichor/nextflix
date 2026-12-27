@@ -97,7 +97,7 @@ type Track struct {
 	Forced          bool
 	HearingImpaired bool
 	Encoded         bool   // blocks are compressed or encrypted
-	Lines           []Line // in the order of the index
+	Lines           []Line // in the order of the index; pictures by start, without the entries of them going away
 }
 
 // Lang is the language tag to go by.
@@ -259,6 +259,9 @@ func (f *file) index() (Index, error) {
 	n, err := f.cues(cues)
 	if err != nil {
 		return x, fmt.Errorf("reading the index: %w", err)
+	}
+	for i := range f.tracks {
+		pairPictures(&f.tracks[i])
 	}
 	x.State = NoLines
 	if n > 0 {

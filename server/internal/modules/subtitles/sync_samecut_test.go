@@ -169,7 +169,7 @@ func TestOwnTrackAsideAfterMoreWindows(t *testing.T) {
 	ref := syncRef{Probe: probe, Paired: true, MaxWindows: syncMaxWindows}
 	ctx := context.Background()
 	for _, at := range starts {
-		w, speech, err := y.readWindow(ctx, syncHash, "", probe, at, 0)
+		w, speech, err := y.readWindow(ctx, syncHash, 1, "", probe, at, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

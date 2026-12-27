@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -339,4 +340,57 @@ func FuzzRead(f *testing.F) {
 			}
 		}
 	})
+}
+
+// pictures lists n pictures by when they come, and when they go too: some follow each other at once.
+func pictures(n int, gone bool) (all []Line, starts []float64) {
+	at := 10.
+	for i := range n {
+		starts = append(starts, at)
+		all = append(all, Line{Start: at, End: UnknownEnd})
+		end := at + 2
+		if gone {
+			all = append(all, Line{Start: end, End: UnknownEnd})
+		}
+		switch {
+		case i%9 == 8:
+			at = end + 20 // a pause
+		case i%4 == 0:
+			at = end + .04
+		default:
+			at = end + 1.5
+		}
+	}
+	return all, starts
+}
+
+func TestPicturesGoingAwayAreNoLines(t *testing.T) {
+	check := func(name string, in Track, want []float64) {
+		t.Helper()
+		pairPictures(&in)
+		if got := in.Starts(); !slices.Equal(got, want) {
+			t.Errorf("%s: %d lines, want %d", name, len(got), len(want))
+		}
+	}
+	all, starts := pictures(300, true)
+	pgs := Track{Codec: "S_HDMV/PGS", Lines: slices.Clone(all)}
+	check("both listed", pgs, starts)
+	pgs.Lines = slices.Concat(all[:41], all[42:]) // one going away is missing: a pause puts it right
+	pairPictures(&pgs)
+	missing := 0
+	for _, s := range starts {
+		if !slices.Contains(pgs.Starts(), s) {
+			missing++
+		}
+	}
+	if missing > 9 || len(pgs.Lines) > len(starts) {
+		t.Errorf("after a hole: %d of %d lines missing, %d lines", missing, len(starts), len(pgs.Lines))
+	}
+	one, starts := pictures(300, false)
+	check("only the pictures listed", Track{Codec: "S_HDMV/PGS", Lines: one}, starts)
+	text := Track{Codec: "S_TEXT/UTF8", Lines: slices.Clone(all)}
+	check("text", text, text.Starts())
+	timed := Track{Codec: "S_HDMV/PGS", Lines: slices.Clone(all)}
+	timed.Lines[0].End = 12
+	check("lengths known", timed, timed.Starts())
 }

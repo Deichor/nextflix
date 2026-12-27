@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -22,14 +22,15 @@ import (
 // timing by the speech (sync.go), which goes on for all others and until the proof is there.
 
 const (
-	linesVersion = 2 // of what is kept on disk and of the results; an older one is made again
+	linesVersion = 3 // of what is kept on disk and of the results; an older one is made again
 	linesKind    = "synclines"
 	linesLang    = "tr"
 
-	linesReadRate   = 1 << 20 // bytes/s of room the index reads of a file that does not play need
-	linesMinSecond  = 0.9     // Refused base: share of it another track agrees with to ask the speech
-	linesCheckPairs = 6       // stretches of speech an unconfirmed base is checked on...
-	linesCheckSpan  = 0.6     // ...that span this share of it: a later cut would not show in a few minutes
+	linesReadRate  = 1 << 20 // bytes/s of room the index reads of a file that does not play need
+	linesMinSecond = 0.9     // Refused base: share of it another track agrees with to ask the speech
+
+	otherSame = 0.05 // seconds and...
+	otherCopy = 0.97 // ...share of its lines for a track with the timing of another
 )
 
 const (
@@ -43,10 +44,13 @@ type lineFilm struct {
 	Version int              `json:"version"`
 	State   string           `json:"state"`
 	Why     string           `json:"why,omitempty"`
-	Checked bool             `json:"checked,omitempty"` // unchecked, and the speech agreed
+	Checked bool             `json:"checked,omitempty"` // unchecked, and the speech agreed...
+	Part    lineclock.Span   `json:"part,omitzero"`     // ...from here to there; the lines outside are shown, not proven
 	Base    []float64        `json:"base,omitempty"`    // line starts not in doubt
 	Doubt   []lineclock.Span `json:"doubt,omitempty"`
-	English []float64        `json:"english,omitempty"` // starts of its own English track that agrees with the base
+	Others  [][]float64      `json:"others,omitempty"`  // line starts of the tracks on the base's time, each timing once
+	English []float64        `json:"english,omitempty"` // starts of its own English track that is proven on the base...
+	Stream  int              `json:"stream,omitempty"`  // ...and which stream of the file it is
 	Track   []lineSpan       `json:"track,omitempty"`   // unchecked: the base's lines, for the check
 	Own     []ownTrack       `json:"own,omitempty"`     // its Turkish tracks (lines_own.go)
 	End     float64          `json:"end,omitempty"`
@@ -59,21 +63,54 @@ type lineSpan struct {
 
 func (f *lineFilm) usable() bool { return f.State == linesConfirmed || f.Checked }
 
-func (f *lineFilm) base() lineBase { return lineBase{starts: f.Base, doubt: f.Doubt, end: f.End} }
+func (f *lineFilm) base() lineBase {
+	return lineBase{starts: f.Base, others: f.Others, doubt: f.Doubt, end: f.End}
+}
+
+// outside: lines of the base start before or after the part the speech confirmed.
+func (f *lineFilm) outside() bool {
+	return f.Checked && slices.ContainsFunc(f.Base, func(t float64) bool { return t < f.Part.From || t > f.Part.To })
+}
+
+// trackSpans and trackStarts are the lines of an unconfirmed base.
+func (f *lineFilm) trackSpans() []span {
+	out := make([]span, len(f.Track))
+	for i, l := range f.Track {
+		out[i] = span{l.Start, l.End}
+	}
+	return out
+}
+
+func (f *lineFilm) trackStarts() []float64 {
+	out := make([]float64, len(f.Track))
+	for i, l := range f.Track {
+		out[i] = l.Start
+	}
+	slices.Sort(out)
+	return out
+}
 
 // linesTry is a job that did not prove a subtitle: when it may run again.
 type linesTry struct {
 	at     time.Time
 	done   bool // it did: nothing to note
 	final  bool
-	speech int // stretches of speech known then, when it waits for more (-1: it does not)
+	speech int  // stretches of speech known then, when it waits for more (-1: it does not)
+	retry  bool // ...and could not read any itself: it may later
+}
+
+// heardTry is a check of a base by the speech that did not confirm it (any further).
+type heardTry struct {
+	n   int // stretches
+	why string
 }
 
 type linesKeeper struct {
 	mu     sync.Mutex
 	films  map[string]*lineFilm
 	failed map[string]time.Time // file key -> last index read that failed
-	asked  map[string]int       // file key -> stretches the speech check ran on
+	heard  map[string]heardTry  // file key -> what the speech last said about its base
+	asked  map[string][]float64 // file key -> where its speech was read for that
 	tried  map[string]linesTry  // result key -> its last job
 	own    map[string]*ownLines // result key -> judgement of an own subtitle (nil: none on disk)
 	videos map[string][2]int    // torrent subtitle -> its video and whether it is a forced one
@@ -85,7 +122,7 @@ type linesKeeper struct {
 }
 
 func newLinesKeeper() *linesKeeper {
-	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, asked: map[string]int{},
+	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, heard: map[string]heardTry{}, asked: map[string][]float64{},
 		tried: map[string]linesTry{}, own: map[string]*ownLines{}, videos: map[string][2]int{}, fills: map[string]*lineFill{},
 		words: map[string]bool{}, sem: make(chan struct{}, 1), poll: time.Second}
 }
@@ -272,7 +309,7 @@ func filmOf(x mkvindex.Index, probe mediaProbe) (*lineFilm, string) {
 	s := lineclock.Build(tracks, linesLang)
 	how := fmt.Sprintf("base track %d %s, %d lines, %.0f %% agreed by two others, %.0f %% by one, %d others, %.0f %% in doubt",
 		s.Base, s.Lang, s.BaseLines, 100*s.Seen, 100*s.Seconded, s.Voters, 100*s.Doubtful)
-	f := &lineFilm{End: probe.Duration, Doubt: s.Doubt}
+	f := &lineFilm{End: probe.Duration, Doubt: s.Doubt, Others: otherTimes(tracks, s)}
 	if f.End <= 0 {
 		f.End = x.Duration
 	}
@@ -318,69 +355,162 @@ func filmOf(x mkvindex.Index, probe mediaProbe) (*lineFilm, string) {
 			f.Own = append(f.Own, ownTrack{t.Stream, spans(t)})
 		}
 	}
-	if s.Lang == "en" {
-		f.English = byNumber[s.Base].Starts
-	} else {
-		for _, n := range s.Agree {
-			if t := byNumber[n]; lineclock.Lang(t.Lang) == "en" && len(t.Starts) > len(f.English) {
-				f.English = t.Starts
-			}
+	number := 0
+	f.English, number = englishOf(tracks, s, f.base())
+	for _, t := range x.Tracks {
+		if number > 0 && t.Number == number {
+			f.Stream = t.Stream
 		}
 	}
 	return f, how
 }
 
-// speechPairs are the stretches where both the base track's lines and the file's speech, read or
-// played, are known.
-func (y *syncer) speechPairs(hash string, index int, f *lineFilm) []ownPair {
-	ref, _, _ := y.knownRef(hash, index)
-	cues := make([]span, len(f.Track))
-	for i, l := range f.Track {
-		cues[i] = span{l.Start, l.End}
-	}
-	var out []ownPair
-	for _, w := range y.speechOf(hash, index, ref) {
-		if own, ok := spanWindow(cues, w.Start, len(w.Speech)); ok && slices.Contains(own.Speech, 2) {
-			out = append(out, ownPair{w.Start, own.Speech, w.Speech})
+// otherTimes are the line starts of the tracks that are on the base's time but split its lines another way. Many
+// languages share one timing: it is kept once.
+func otherTimes(tracks []lineclock.Track, s lineclock.Skeleton) [][]float64 {
+	known := [][]float64{}
+	for _, t := range tracks {
+		if t.Number == s.Base {
+			known = append(known, lineclock.Clean(t.Starts))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
-	return distinctPairs(out)
+	base := len(known)
+	for _, t := range tracks {
+		if t.Number == s.Base || !slices.Contains(s.OnTime, t.Number) {
+			continue
+		}
+		starts := lineclock.Clean(t.Starts)
+		for i, v := range starts {
+			starts[i] = math.Round(v*1000) / 1000
+		}
+		if !slices.ContainsFunc(known, func(k []float64) bool { return shareOn(starts, k, otherSame) >= otherCopy }) {
+			known = append(known, starts)
+		}
+	}
+	return known[base:]
 }
 
-// checkFilm holds an unconfirmed base against the speech, as the own-track check does with the
-// windows of a track (sync_owncheck.go), and returns the stretches it had. The stretches must
-// spread over the film. One that failed runs again with a third more.
-func (y *syncer) checkFilm(hash string, index int, f *lineFilm) (bool, int) {
-	pairs := y.speechPairs(hash, index, f)
-	n := len(pairs)
-	if n < linesCheckPairs {
-		return false, n
-	}
-	lo, hi := slices.Min(f.Base), slices.Max(f.Base)
-	if pairs[n-1].start+syncWindowLen-pairs[0].start < linesCheckSpan*(hi-lo) {
-		return false, n
-	}
-	fk := syncFileKey(hash, index)
-	y.lines.mu.Lock()
-	last := y.lines.asked[fk]
-	if last == 0 || n >= last+max(1, last/3) {
-		if len(y.lines.asked) > 1000 {
-			clear(y.lines.asked)
+// shareOn is the share of a that has a start of b within d; both sorted.
+func shareOn(a, b []float64, d float64) float64 {
+	n, k := 0, 0
+	for _, t := range a {
+		for k < len(b) && b[k] < t-d {
+			k++
 		}
-		y.lines.asked[fk], last = n, 0
+		if k < len(b) && b[k] <= t+d {
+			n++
+		}
 	}
+	return float64(n) / float64(max(1, len(a)))
+}
+
+// englishOf gives the lines of the file's own English track: the base, else the longest one that agrees
+// with it, else the longest one its pattern puts on the base, there; and the track's number.
+func englishOf(tracks []lineclock.Track, s lineclock.Skeleton, base lineBase) ([]float64, int) {
+	var agree, fits []float64
+	agreed, fitted := 0, 0
+	for _, t := range tracks {
+		switch {
+		case lineclock.Lang(t.Lang) != "en" || !lineclock.Whole(t):
+		case t.Number == s.Base:
+			return t.Starts, t.Number
+		case slices.Contains(s.Agree, t.Number):
+			if len(t.Starts) > len(agree) {
+				agree, agreed = t.Starts, t.Number
+			}
+		case len(t.Starts) > len(fits):
+			cues := make([]liveCue, len(t.Starts))
+			for i, at := range t.Starts {
+				cues[i].start = at
+			}
+			if p := placeLines(cues, base, nil, false); p.proven {
+				fits, fitted = make([]float64, len(p.cues)), t.Number
+				for i, c := range p.cues {
+					fits[i] = c.start
+				}
+			}
+		}
+	}
+	if agree != nil {
+		return agree, agreed
+	}
+	return fits, fitted
+}
+
+// heardWith is the speech known of the file, read or played, where its unconfirmed base has lines.
+func (y *syncer) heardWith(hash string, index int, f *lineFilm) []refWindow {
+	ref, _, _ := y.knownRef(hash, index)
+	starts := f.trackStarts()
+	return slices.DeleteFunc(y.speechOf(hash, index, ref), func(w refWindow) bool {
+		from, _ := slices.BinarySearch(starts, w.Start+0.5)
+		to, _ := slices.BinarySearch(starts, w.end()-0.5)
+		return to-from < heardLines
+	})
+}
+
+// readyFilm is the file's base once it can be used. Without one the try says when to look again.
+func (y *syncer) readyFilm(ctx context.Context, what, hash string, index int) (*lineFilm, linesTry, error) {
+	film, err := y.lineFilm(ctx, hash, index)
+	if err == nil && film.State == linesUnchecked && !film.Checked {
+		ok, n, why := y.checkFilm(hash, index, film)
+		if !ok {
+			log.Printf("subtitles: %s on %s:%d waits: its base is not confirmed, %s", what, hash[:8], index, why)
+			return nil, linesTry{speech: n}, nil
+		}
+		film, err = y.lineFilm(ctx, hash, index)
+	}
+	switch {
+	case err != nil:
+		return nil, linesTry{speech: -1}, err
+	case !film.usable():
+		log.Printf("subtitles: %s on %s:%d: nothing to prove it with: %s", what, hash[:8], index, film.Why)
+		return nil, linesTry{final: true, speech: -1}, nil
+	}
+	return film, linesTry{}, nil
+}
+
+// checkFilm holds an unconfirmed base against the speech (lines_heard.go) whenever more of it is known, and
+// returns the stretches it had and why it is not confirmed. A base that is confirmed in part is checked further:
+// it only gets more.
+func (y *syncer) checkFilm(hash string, index int, f *lineFilm) (bool, int, string) {
+	speech := y.heardWith(hash, index, f)
+	fk, n := syncFileKey(hash, index), len(speech)
+	y.lines.mu.Lock()
+	last, seen := y.lines.heard[fk]
 	y.lines.mu.Unlock()
-	if last != 0 {
-		return false, n
+	if n == 0 || seen && n <= last.n {
+		return f.Checked, n, firstNonEmpty(last.why, "no speech of it is known")
 	}
-	c := checkOwn(pairs)
-	log.Printf("subtitles: lines of %s:%d: base held against the speech of %d stretches: %s", hash[:8], index, n, firstNonEmpty(c.State, "not known"))
-	if c.State != ownTimed {
-		return false, n
+	starts := f.trackStarts()
+	h := hearBase(starts, speech)
+	share := heardShare(starts, h.part)
+	ok, why := h.ok && n >= heardMinReads && share >= heardCover, h.why
+	switch {
+	case n < heardMinReads:
+		why = "too little speech"
+	case h.ok && !ok:
+		why = fmt.Sprintf("the speech confirms only %.0f %% of it", 100*share)
 	}
-	ok := *f
-	ok.Checked, ok.Track = true, nil
-	y.saveFilm(fk, &ok)
-	return true, n
+	y.lines.mu.Lock()
+	if len(y.lines.heard) > 1000 {
+		clear(y.lines.heard)
+	}
+	last = heardTry{n, fmt.Sprintf("%s, %d stretches", why, n)}
+	y.lines.heard[fk] = last
+	y.lines.mu.Unlock()
+	if ok && f.Checked && h.part.To-h.part.From <= f.Part.To-f.Part.From+1 {
+		return true, n, ""
+	}
+	how := why
+	if ok {
+		how = fmt.Sprintf("confirmed from %.0f s to %.0f s, %.0f %% of its lines", h.part.From, h.part.To, 100*share)
+	}
+	log.Printf("subtitles: lines of %s:%d: base held against %d stretches of speech, lag %.2f s: %s", hash[:8], index, n, h.lag, how)
+	if !ok {
+		return f.Checked, n, last.why
+	}
+	next := *f
+	next.Checked, next.Part = true, h.part
+	y.saveFilm(fk, &next)
+	return true, n, ""
 }

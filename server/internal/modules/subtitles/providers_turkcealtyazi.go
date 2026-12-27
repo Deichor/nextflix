@@ -257,46 +257,59 @@ func taRelease(r taRow) (string, []string) {
 	return shown, rel
 }
 
-// fetch downloads ref "<id>|<href>|<season>|<episode>|<pack>" through the page's download form.
+var errTANoArchive = errors.New("turkcealtyazi: download is not a subtitle archive")
+
+// fetch downloads ref "<id>|<href>|<season>|<episode>|<pack>" through the page's download form. A
+// 5xx or an answer that is no subtitle is asked for once more, with the form of a new page.
 func (t *turkceAltyazi) fetch(ctx context.Context, ref, lang string) ([]byte, string, error) {
 	p := strings.Split(ref, "|")
 	if len(p) != 5 || !taDigits.MatchString(p[0]) || !taHref.MatchString(p[1]) {
 		return nil, "", errors.New("bad turkcealtyazi id")
 	}
-	season, _ := strconv.Atoi(p[2])
-	episode, _ := strconv.Atoi(p[3])
-	pack := p[4] == "1"
-
-	page, err := t.page(ctx, p[1])
+	raw, err := t.file(ctx, p[0], p[1], t.page)
+	var se statusError
+	if errors.Is(err, errTANoArchive) || errors.As(err, &se) && se.code >= 500 {
+		raw, err = t.file(ctx, p[0], p[1], t.newPage)
+	}
 	if err != nil {
 		return nil, "", err
 	}
+	if !isZip(raw) && !isRar(raw) {
+		return raw, p[1] + ".srt", nil
+	}
+	season, episode := 0, 0
+	if p[4] == "1" {
+		season, _ = strconv.Atoi(p[2])
+		episode, _ = strconv.Atoi(p[3])
+	}
+	return pickFromArchive(raw, season, episode, lang)
+}
+
+// file downloads the subtitle id, an archive or a plain SRT, by the form on its page.
+func (t *turkceAltyazi) file(ctx context.Context, id, path string, get func(context.Context, string) (string, error)) ([]byte, error) {
+	page, err := get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
 	fm := taForm.FindStringSubmatch(page)
 	if fm == nil {
-		return nil, "", errors.New("turkcealtyazi: download form not found")
+		return nil, errors.New("turkcealtyazi: download form not found")
 	}
 	form := url.Values{}
 	for _, in := range taInput.FindAllStringSubmatch(fm[2], -1) {
 		form.Set(in[1], html.UnescapeString(in[2]))
 	}
-	if form.Get("altid") != p[0] || !taDigits.MatchString(form.Get("idid")) || !taToken.MatchString(form.Get("sidid")) {
-		return nil, "", errors.New("turkcealtyazi: unexpected download form")
+	if form.Get("altid") != id || !taDigits.MatchString(form.Get("idid")) || !taToken.MatchString(form.Get("sidid")) {
+		return nil, errors.New("turkcealtyazi: unexpected download form")
 	}
-
-	raw, err := t.post(ctx, fm[1], form, t.base+p[1])
+	raw, err := t.post(ctx, fm[1], form, t.base+path)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	if !pack {
-		season, episode = 0, 0
+	if !isZip(raw) && !isRar(raw) && !bytes.Contains(raw[:min(len(raw), 512)], []byte("-->")) {
+		return nil, errTANoArchive
 	}
-	switch {
-	case isZip(raw), isRar(raw):
-		return pickFromArchive(raw, season, episode, lang)
-	case bytes.Contains(raw[:min(len(raw), 512)], []byte("-->")):
-		return raw, p[1] + ".srt", nil
-	}
-	return nil, "", errors.New("turkcealtyazi: download is not a subtitle archive")
+	return raw, nil
 }
 
 // taFreshPageTTL: a refresh (late uploads) reads pages older than this again.
@@ -323,6 +336,10 @@ func (t *turkceAltyazi) page(ctx context.Context, path string) (string, error) {
 	if b, ok := t.pages.read("turkcealtyazi-pages", path, ".html", ttl); ok {
 		return string(b), nil
 	}
+	return t.newPage(ctx, path)
+}
+
+func (t *turkceAltyazi) newPage(ctx context.Context, path string) (string, error) {
 	body, err := t.get(ctx, path)
 	if err != nil {
 		return "", err

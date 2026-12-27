@@ -200,6 +200,11 @@ class SubtitleRulesTest {
         // An unknown value: the timing alone counts
         assertTrue(SubtitleRules.finalCues(false, "synced", "maybe"))
         assertFalse(SubtitleRules.finalCues(false, "live", "maybe"))
+        // Proven lines, some of whose times nobody confirmed: final, and not marked as unproven
+        for (sync in listOf("proven", "replaced", "original")) {
+            assertNull(sync, SubtitleRules.pollMs(false, sync, proven = "part"))
+            assertFalse(sync, SubtitleRules.provenState(sync, "part") == SubtitleRules.PROVEN_NO)
+        }
     }
 
     @Test

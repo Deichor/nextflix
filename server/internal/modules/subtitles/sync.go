@@ -109,6 +109,10 @@ func readRate(ctx context.Context) float64 {
 func (y *syncer) readRoom(ctx context.Context, bitrate float64) (float64, bool) {
 	p, _ := ctx.Value(preTimingKey{}).(*preTiming)
 	room := y.svc.cfg.ReadRoom
+	if hash, ok := ctx.Value(spareReadKey{}).(string); ok && p == nil && room != nil {
+		r := room.RoomToRead(hash)
+		return r, r > 0 && r >= bitrate && ctx.Err() == nil
+	}
 	if p == nil || room == nil {
 		return 0, ctx.Err() == nil
 	}
@@ -1660,13 +1664,16 @@ func (y *syncer) reference(ctx context.Context, hash string, index int) (syncRef
 		}
 		starts := windowStarts(probe.Duration, syncWindowLen, r.MaxWindows)
 		waitPlaced(ctx)
+		if at := y.hearingStarts(hash, index, probe.Duration, r.MaxWindows, starts); at != nil {
+			starts = at
+		}
 		for _, at := range starts {
 			if linesProven(ctx) {
 				log.Printf("subtitles: timing reference of %s:%d: not needed after %d windows, %d MB: the lines are proven", hash[:8], index,
 					len(r.Windows), r.bytesRead()>>20)
 				return syncRef{}, errLinesProven
 			}
-			if w, speech, err := y.readWindow(ctx, hash, url, probe, at, r.bytesRead()); err == nil {
+			if w, speech, err := y.readWindow(ctx, hash, index, url, probe, at, r.bytesRead()); err == nil {
 				r.Windows = append(r.Windows, w)
 				r.Speech = append(r.Speech, speech...)
 			} else if ctx.Err() != nil {
@@ -2096,7 +2103,7 @@ func (y *syncer) addWindows(ctx context.Context, hash string, index int, starts 
 		if slices.ContainsFunc(r.Windows, func(w refWindow) bool { return math.Abs(w.Start-at) < syncWindowLen/2 }) {
 			continue // read meanwhile by another subtitle's timing
 		}
-		w, speech, err := y.readWindow(ctx, hash, url, r.Probe, at, r.bytesRead())
+		w, speech, err := y.readWindow(ctx, hash, index, url, r.Probe, at, r.bytesRead())
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -2135,16 +2142,27 @@ func (y *syncer) saveRef(fk string, st *syncRefState, r syncRef) {
 // of the own track comes with the speech of the same stretch (sync_owncheck.go; read again
 // right away, so mostly from the TorBox proxy's or TorrServer's cache) while the file's reads
 // (used bytes before this one) stay within syncByteBudget.
-func (y *syncer) readWindow(ctx context.Context, hash, url string, p mediaProbe, at float64, used int64) (refWindow, []refWindow, error) {
+func (y *syncer) readWindow(ctx context.Context, hash string, index int, url string, p mediaProbe, at float64, used int64) (refWindow, []refWindow, error) {
 	if !y.waitLine(ctx, hash) {
 		return refWindow{}, nil, ctx.Err()
+	}
+	speechOnly := p
+	speechOnly.OwnSub = -1
+	if own := y.ownFromIndex(hash, index, p); len(own) > 0 {
+		s, err := y.readOne(ctx, url, speechOnly, at)
+		if err != nil {
+			return refWindow{}, nil, err
+		}
+		own = slices.DeleteFunc(own, func(c span) bool { return c.end <= s.Start || c.start >= s.end() })
+		if w, ok := spanWindow(own, s.Start, len(s.Speech)); ok {
+			return w, []refWindow{s}, nil
+		}
+		return s, nil, nil
 	}
 	w, err := y.readOne(ctx, url, p, at)
 	if err != nil || w.Kind != "subs" || p.Audio < 0 || used+2*w.Read > syncByteBudget {
 		return w, nil, err
 	}
-	speechOnly := p
-	speechOnly.OwnSub = -1
 	if s, err := y.readOne(ctx, url, speechOnly, at); err == nil && s.Kind != "subs" {
 		return w, []refWindow{s}, nil
 	}
@@ -2391,6 +2409,18 @@ func (y *syncer) fitOf(id, hash string, index int) int {
 		return 0 // may still fit once more of the file was played
 	case m.State == syncStateReplaced || m.State == syncStatePoor:
 		return -1
+	}
+	return 0
+}
+
+// patternOf is the share of its lines the pattern proved on the file, 0 when they are not proven.
+func (y *syncer) patternOf(id, hash string, index int) float64 {
+	key, err := syncKey(id, hash, index)
+	if err != nil {
+		return 0
+	}
+	if m := y.meta(key); m != nil && !m.stale() && m.State == syncStateProven && m.Lines != nil {
+		return m.Lines.Pattern
 	}
 	return 0
 }

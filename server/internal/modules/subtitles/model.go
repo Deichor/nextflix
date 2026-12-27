@@ -201,6 +201,8 @@ type candidate struct {
 	// AutoSync is the timing result for the playing file: 1 fits once timed, fitProven by the proof
 	// of its lines, -1 does not fit (also a subtitle of the file's own whose lines sit elsewhere)
 	AutoSync int
+	// Pattern is the share of a proven subtitle's lines that the pattern of the file's lines proves
+	Pattern float64
 }
 
 var langLabels = map[string]string{

@@ -125,7 +125,7 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 		http:      client,
 		wait:      listWait,
 		os:        newOpenSubtitles(cfg.OpenSubtitlesURL, api),
-		sdl:       newSubDL(cfg.SubDLAPIURL, cfg.SubDLDownloadURL, api),
+		sdl:       newSubDL(cfg.SubDLAPIURL, cfg.SubDLDownloadURL, newSubDLClient()),
 		ss:        newSubSource(cfg.SubSourceAPIURL, api),
 		ta:        newTurkceAltyazi(cfg.TurkceAltyaziURL, cfg.FlareSolverrURL, files),
 		sf:        newSubf2m(cfg.Subf2mURL, files),
@@ -378,17 +378,22 @@ func (s *Service) list(ctx context.Context, q Query, wait time.Duration, targets
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var all []candidate
+	failed := false
+	finish := func(whole bool) []Sub {
+		return s.addOffline(s.addAI(s.rank(all, q), q, targets), q, whole)
+	}
 	for range jobs {
 		select {
 		case r := <-results:
 			all = append(all, r.items...)
+			failed = failed || r.err != nil
 		case <-timer.C:
-			return s.addAI(s.rank(all, q), q, targets)
+			return finish(false)
 		case <-ctx.Done():
-			return s.addAI(s.rank(all, q), q, targets)
+			return finish(false)
 		}
 	}
-	return s.addAI(s.rank(all, q), q, targets)
+	return finish(!failed)
 }
 
 func (s *Service) rank(all []candidate, q Query) []Sub {
@@ -405,6 +410,7 @@ func (s *Service) rank(all []candidate, q Query) []Sub {
 				all[i].AutoSync = s.sync.ownFitOf(all[i].ID, q.Hash, q.Index)
 			} else {
 				all[i].AutoSync = s.sync.fitOf(all[i].ID, q.Hash, q.Index)
+				all[i].Pattern = s.sync.patternOf(all[i].ID, q.Hash, q.Index)
 				all[i].Holes = s.sync.holesOf(all[i].ID, q.Hash, q.Index)
 			}
 		}
@@ -757,7 +763,7 @@ func (s *Service) download(ctx context.Context, source, lang, ref string) ([]byt
 	case SourceOpenSubtitles:
 		raw, name, err = s.os.fetch(ctx, ref, st)
 	case SourceSubDL:
-		raw, name, err = s.sdl.fetch(ctx, ref, lang)
+		raw, name, err = s.sdl.fetch(ctx, ref, lang, st)
 	case SourceSubSource:
 		raw, name, err = s.ss.fetch(ctx, ref, lang, st)
 	case SourceTurkceAltyazi:

@@ -444,3 +444,76 @@ func setEnds(placed []Placed, sub []Line, rate float64) {
 		p.Start = max(0, p.Start)
 	}
 }
+
+const (
+	saidReach  = 15.0 // seconds around a line's place where its words are looked for
+	saidCosine = 0.5
+	saidWeight = 20.0
+	saidClear  = 0.75 // of its likeness no other line there may reach
+)
+
+// Match is the line of the file that says the same as a subtitle line; File is -1 without one.
+type Match struct {
+	File  int
+	Score float64 // likeness, 1 for the same words
+}
+
+// Said finds the file line of every subtitle line that stands about where it belongs (sub in file time). A
+// line that is as much like a second one there has none.
+func Said(sub, file []Line) []Match {
+	out := make([]Match, len(sub))
+	at := byStart(file)
+	words, bag := make([][]string, len(file)), map[string]float64{}
+	for i, l := range file {
+		words[i] = stems(l.Text)
+		for _, w := range words[i] {
+			bag[w]++
+		}
+	}
+	mine := make([][]string, len(sub))
+	for i, l := range sub {
+		mine[i] = stems(l.Text)
+		for _, w := range mine[i] {
+			bag[w]++
+		}
+	}
+	for w, n := range bag {
+		idf := math.Log(float64(len(sub)+len(file)) / n)
+		bag[w] = idf * idf
+	}
+	length := func(words []string) float64 {
+		sum := 0.0
+		for _, w := range words {
+			sum += bag[w]
+		}
+		return math.Sqrt(sum)
+	}
+	for i, l := range sub {
+		out[i].File = -1
+		second, own := 0.0, length(mine[i])
+		from, _ := slices.BinarySearchFunc(at, l.Start-saidReach, func(j int, t float64) int { return compare(file[j].Start, t) })
+		for _, j := range at[from:] {
+			if file[j].Start > l.Start+saidReach {
+				break
+			}
+			shared := 0.0
+			for _, w := range words[j] {
+				if slices.Contains(mine[i], w) {
+					shared += bag[w]
+				}
+			}
+			if shared < saidWeight {
+				continue
+			}
+			if v := shared / (own * length(words[j])); v > out[i].Score {
+				out[i], second = Match{j, v}, out[i].Score
+			} else {
+				second = max(second, v)
+			}
+		}
+		if out[i].Score < saidCosine || second >= saidClear*out[i].Score {
+			out[i] = Match{File: -1}
+		}
+	}
+	return out
+}

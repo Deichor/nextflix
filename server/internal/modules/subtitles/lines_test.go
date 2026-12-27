@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -459,7 +460,7 @@ func TestUnconfirmedBaseWaitsForTheSpeech(t *testing.T) {
 				t.Fatalf("film %+v", f)
 			}
 			if c.proven {
-				wantLines(t, a, film, 0.05, 0.98)
+				wantLines(t, a, film, 0.05, 0.96) // the first and the last few lines are not confirmed
 			} else if a.Sync == syncStateProven {
 				t.Fatal("proven by a track nobody confirmed")
 			}
@@ -541,6 +542,13 @@ func TestEnglishTextSources(t *testing.T) {
 		{"another film's English", func(t *testing.T, h *linesTest) {
 			h.list(Sub{ID: h.sub(t, SourceSubDL, "en", "9", english(filmLines(9))), Source: SourceSubDL, Language: "en"})
 		}, false, ""},
+		{"one after four of other films", func(t *testing.T, h *linesTest) {
+			var subs []Sub
+			for i := range 4 {
+				subs = append(subs, Sub{ID: h.sub(t, SourceSubDL, "en", fmt.Sprint(20+i), english(filmLines(int64(20+i)))), Source: SourceSubDL, Language: "en"})
+			}
+			h.list(append(subs, Sub{ID: h.sub(t, SourceSubDL, "en", "77", moved), Source: SourceSubDL, Language: "en"})...)
+		}, true, "subdl/en/77"},
 		{"none", func(*testing.T, *linesTest) {}, false, ""},
 		{"service not there", func(t *testing.T, h *linesTest) {
 			h.tr.err = errors.New("not available")
@@ -654,8 +662,6 @@ func TestPatternAndWordsDisagree(t *testing.T) {
 
 func TestPlacedLinesKeepToTheirRules(t *testing.T) {
 	film, base, _ := placeInputs(12)
-	at := len(film) / 2
-	base.doubt = append(base.doubt, lineclock.Span{From: film[at].start - 0.1, To: film[at+5].start + 0.1})
 	base.end = film[len(film)-3].start - 0.01
 	sub := slices.Clone(film)
 	sub[10].end = sub[11].start + 3 // it runs into the next line
@@ -668,9 +674,6 @@ func TestPlacedLinesKeepToTheirRules(t *testing.T) {
 		t.Fatalf("proven %v (%s), %d past the end, %d placed, %d unplaced of %d", p.proven, p.why, p.pastEnd, len(p.cues), len(p.unplaced), len(sub))
 	}
 	for i, c := range p.cues {
-		if c.start >= film[at].start-0.1 && c.start <= film[at+5].start+0.1 {
-			t.Errorf("a line at %.2f in the stretch in doubt", c.start)
-		}
 		if i > 0 && p.cues[i-1].start < c.start && p.cues[i-1].end > c.start {
 			t.Errorf("lines %d and %d overlap", i-1, i)
 		}
@@ -687,6 +690,175 @@ func TestPlacedLinesKeepToTheirRules(t *testing.T) {
 	}
 	if p := placeLines(nil, base, nil, false); p.proven {
 		t.Error("nothing is proven")
+	}
+}
+
+// Where the file's tracks contradict each other a line is shown when the lines on both sides moved alike.
+func TestLinesInAStretchInDoubt(t *testing.T) {
+	film, base, words := placeInputs(13)
+	at := len(film) / 2
+	from, to := film[at].start-0.1, film[at+5].start+0.1
+	base.doubt = []lineclock.Span{{From: from, To: to}}
+	base.starts = slices.DeleteFunc(base.starts, func(s float64) bool { return s >= from && s <= to })
+	for _, c := range []struct {
+		name  string
+		after float64 // what the lines after the stretch are moved by on top
+		shown int
+	}{{"the same shift", 0, 6}, {"a cut inside", 2, 0}} {
+		sub := movedCues(film, func(x float64) float64 {
+			if x > to {
+				return x + 4 + c.after
+			}
+			return x + 4
+		})
+		p := placeLines(sub, base, words, true)
+		n := 0
+		for _, l := range p.cues {
+			if l.start < from || l.start > to {
+				continue
+			}
+			n++
+			if !slices.ContainsFunc(film, func(f liveCue) bool { return f.text == l.text && math.Abs(f.start-l.start) < .05 }) {
+				t.Errorf("%s: a line at %.2f that is not there", c.name, l.start)
+			}
+		}
+		if !p.proven || n != c.shown {
+			t.Errorf("%s: proven %v, %d lines in the stretch, want %d", c.name, p.proven, n, c.shown)
+		}
+	}
+}
+
+// Order and room hold for whatever comes in: times and words by chance, simultaneous, reversed and broken lines.
+func TestPlacedLinesAreInOrderForAnyInput(t *testing.T) {
+	placed, proven := 0, 0
+	for seed := range int64(400) {
+		r := rand.New(rand.NewSource(seed))
+		film := filmLines(1000 + seed%7)
+		film = film[:150+r.Intn(len(film)-150)]
+		base := lineBase{end: []float64{0, filmLength, filmLength / 2}[r.Intn(3)]}
+		var words []linewords.Line
+		wild := r.Float64() * 3
+		for _, l := range film {
+			if r.Float64() < .95 {
+				base.starts = append(base.starts, l.start+(r.Float64()-.5)*wild*float64(r.Intn(2)))
+			}
+			if r.Float64() < .8 {
+				at := l.start + (r.Float64()-.5)*wild*4*float64(r.Intn(8)/7)
+				words = append(words, linewords.Line{Start: at, End: at + l.end - l.start, Text: l.text})
+			}
+		}
+		slices.SortFunc(words, func(a, b linewords.Line) int { return cmp.Compare(a.Start, b.Start) })
+		if r.Intn(2) == 0 {
+			r.Shuffle(len(base.starts), func(i, j int) { base.starts[i], base.starts[j] = base.starts[j], base.starts[i] })
+		}
+		other := slices.Clone(base.starts)
+		for i := range other {
+			other[i] += (r.Float64() - .5) * wild / 3
+		}
+		slices.Sort(other)
+		base.others = [][]float64{other, startsOf(film)}[:r.Intn(3)]
+		if r.Intn(3) == 0 {
+			a := r.Float64() * filmLength
+			base.doubt = []lineclock.Span{{From: a, To: a + r.Float64()*300}}
+		}
+		cut, by, own := r.Float64()*filmLength, (r.Float64()-.5)*6, r.Float64()*float64(r.Intn(3))
+		var sub []liveCue
+		for i, l := range film {
+			d := (r.Float64() - .5) * own
+			if l.start > cut {
+				d += by
+			}
+			l.start, l.end = l.start+d, l.end+d
+			switch r.Intn(12) {
+			case 0: // two at once
+				sub = append(sub, l)
+				l.text = film[r.Intn(len(film))].text
+			case 1: // it runs over the next ones, or its end is broken
+				l.end = l.start + r.Float64()*12 - 1
+			case 2: // swapped texts
+				l.text = film[min(i+1, len(film)-1)].text
+			case 3: // two halves
+				half := (l.start + l.end) / 2
+				sub = append(sub, liveCue{l.start, half, l.text})
+				l.start = half
+			}
+			sub = append(sub, l)
+		}
+		if r.Intn(4) == 0 {
+			r.Shuffle(len(sub), func(i, j int) { sub[i], sub[j] = sub[j], sub[i] })
+		}
+		for i := range sub { // to know them again
+			sub[i].text += fmt.Sprintf(" #%d", i)
+		}
+		given := map[string]float64{}
+		for _, c := range sub {
+			given[c.text] = c.start
+		}
+		p := placeLines(sub, base, words, r.Intn(2) == 0)
+		placed += len(p.cues)
+		if p.proven {
+			proven++
+		}
+		check := func(what string, cues []liveCue) {
+			for i, c := range cues {
+				if c.end <= c.start || c.start < 0 {
+					t.Fatalf("seed %d, %s: line %+v", seed, what, c)
+				}
+				if i == 0 {
+					continue
+				}
+				b := cues[i-1]
+				if c.start < b.start || given[c.text] < given[b.text] && what != "filled" {
+					t.Fatalf("seed %d, %s: out of order: %+v, %+v", seed, what, b, c)
+				}
+				for _, b := range cues[max(0, i-4):i] {
+					if b.start < c.start && b.end > c.start {
+						t.Fatalf("seed %d, %s: overlap: %+v, %+v", seed, what, b, c)
+					}
+				}
+			}
+		}
+		check("placed", p.cues)
+		check("served", vttCues(renderVTT(p.cues, false)))
+		shown := slices.Clone(p.cues)
+		for range 60 {
+			at := r.Float64() * filmLength
+			shown, _ = put(shown, liveCue{at, at + r.Float64()*4, "x"})
+		}
+		check("filled", shown)
+	}
+	if placed < 20000 || proven < 50 {
+		t.Fatalf("only %d lines placed, %d subtitles proven", placed, proven)
+	}
+}
+
+type sayTranslator string
+
+func (s sayTranslator) Translate(_ context.Context, _, _ string, lines []string) ([]string, error) {
+	return slices.Repeat([]string{string(s)}, len(lines)), nil
+}
+
+type waitTranslator struct {
+	Translator
+	wait func()
+}
+
+func (w waitTranslator) Translate(ctx context.Context, from, to string, lines []string) ([]string, error) {
+	w.wait()
+	return w.Translator.Translate(ctx, from, to, lines)
+}
+
+// Two jobs that translate a line at once end up with the same words: lines were placed by them.
+func TestATranslatedLineStays(t *testing.T) {
+	h := newLinesTest(t, nil, nil, nil)
+	y, ctx, lines := h.svc.sync, context.Background(), []lineText{{1, 2, "There are no sides"}}
+	late, err := y.translateLines(ctx, "file", waitTranslator{sayTranslator("ikinci"), func() {
+		if _, err := y.translateLines(ctx, "file", sayTranslator("birinci"), lines); err != nil {
+			t.Error(err)
+		}
+	}}, lines)
+	if err != nil || late[0] != "birinci" || y.translated("file").Lines[lines[0].Text] != "birinci" {
+		t.Fatalf("%v, %v", late, err)
 	}
 }
 
@@ -890,6 +1062,61 @@ func TestRankingPutsProvenBeforeSynced(t *testing.T) {
 	}
 	if want := []string{"made", "proven", "same release", "synced", "forced", "english"}; !slices.Equal(ids, want) {
 		t.Fatalf("order %q", ids)
+	}
+}
+
+func TestRankingPutsTheFilesOwnTimesFirst(t *testing.T) {
+	c := func(id string, pattern, score float64) candidate {
+		return candidate{Sub: Sub{ID: id, Source: SourceSubDL, Language: "tr"}, AutoSync: fitProven, Pattern: pattern, Rating: score, Votes: 100}
+	}
+	var ids []string
+	for _, s := range rankCandidates([]candidate{c("by hand", .1, 9), c("exact, worse", .96, 1), c("loose", .4, 9), c("exact", .97, 9)}, Query{Langs: []string{"tr"}}) {
+		ids = append(ids, s.ID)
+	}
+	if want := []string{"exact", "exact, worse", "loose", "by hand"}; !slices.Equal(ids, want) {
+		t.Fatalf("order %q", ids)
+	}
+}
+
+// The base is another language's track; the English one is too different from it to agree, but its pattern sits on it.
+func TestEnglishTrackBesideAForeignBase(t *testing.T) {
+	film := filmLines(41)
+	var eng []liveCue // splits lines in two
+	for i, l := range film {
+		if i%12 == 0 {
+			half := (l.start + l.end) / 2
+			eng = append(eng, liveCue{l.start, half, l.text}, liveCue{half, l.end, "devamı"})
+		} else {
+			eng = append(eng, l)
+		}
+	}
+	base := lineBase{end: filmLength}
+	for _, l := range film {
+		base.starts = append(base.starts, l.start)
+	}
+	track := func(n int, lang string, cues []liveCue) lineclock.Track {
+		x := lineclock.Track{Number: n, Lang: lang, Codec: "S_TEXT/UTF8"}
+		for _, c := range cues {
+			x.Starts = append(x.Starts, c.start)
+		}
+		return x
+	}
+	foreign := track(2, "ger", film)
+	s := lineclock.Skeleton{Base: 2, Agree: []int{3}}
+	for _, c := range []struct {
+		name   string
+		tracks []lineclock.Track
+		want   int
+	}{
+		{"proven on it", []lineclock.Track{foreign, track(3, "fre", film), track(4, "eng", eng)}, len(eng)},
+		{"another film's", []lineclock.Track{foreign, track(3, "fre", film), track(4, "eng", filmLines(42))}, 0},
+		{"one that agrees goes first", []lineclock.Track{foreign, track(3, "eng", film), track(4, "eng", eng)}, len(film)},
+		{"none", []lineclock.Track{foreign, track(3, "fre", film)}, 0},
+	} {
+		starts, number := englishOf(c.tracks, s, base)
+		if got := len(starts); math.Abs(float64(got-c.want)) > float64(c.want)/20 || (number > 0) != (c.want > 0) {
+			t.Errorf("%s: %d lines of track %d, want %d", c.name, got, number, c.want)
+		}
 	}
 }
 

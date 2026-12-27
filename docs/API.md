@@ -628,7 +628,7 @@ Sub: `{ "id": "<opaque>", "source": "torrent|embedded|opensubtitles|subdl|subsou
 "label": "Türkçe", "release": "BDRip HDRINVASION", "hi": false, "forced": false, "synced": false, "score": 0.3,
 "author": "WoraZ", "fps": 23.976, "downloads": 6527, "live": true, "quota": true }` (`author`, `fps`, `downloads` only when known; `live`: an
 embedded track of a big file, read while it plays, see below; `quota`: an OpenSubtitles item while its download quota is
-used up, listed after the other items of its language; `ai_from`: the language an `ai` item is translated from, see
+used up, listed after the other items of its language; `ai_from`: the language an `ai` item is translated from (`author`: `Claude` or `Offline`), see
 [AI translation](#ai-translation); `holes`: lines a reference of the playing file has where this subtitle has none, see
 [Holes](#holes))
 
@@ -647,7 +647,7 @@ used up, listed after the other items of its language; `ai_from`: the language a
 | `original` | not timed: made for the file (torrent file, embedded track, OpenSubtitles hash match) or no file named in the id | as the track (live embedded tracks are) |
 | `pending` | not timed yet (no reference yet, or nothing fits so far, or a fit made before the file played that its played audio did not back yet): served as it is | yes while the timing runs or the file plays |
 | `live` | timed (or replaced by a fitting subtitle) from what was read and played so far; changes as more plays | yes while the file plays, then `no-store` without the marker |
-| `proven` | every line shown is placed by a proof from the file's own tracks, final | no |
+| `proven` | every line shown is placed on the times of the file's own tracks, final; `X-Subtitle-Proven` says whether all of those are confirmed | no |
 | `synced` | timed to fit the file, final | no |
 | `unchanged` | already fitted, served as it is, final | no |
 | `replaced` | did not fit: the best fitting other subtitle of its language is served, final | no |
@@ -659,13 +659,14 @@ used up, listed after the other items of its language; `ai_from`: the language a
 
 | Value | Meaning |
 |---|---|
-| `yes` | they do: `proven`, a proven `replaced`, or the file's own subtitle that passed the check (`original` as it is, `proven` when it had to be moved) |
-| `checking` | the proof runs or waits (for speech, for its turn), or the timing by the speech can still improve |
+| `yes` | they do: `proven`, a proven `replaced`, the file's own subtitle that passed the check (`original` as it is, `proven` when it had to be moved), or a Turkish translation of an English subtitle placed the same way |
+| `part` | the lines are placed the same way, but the file's own times are not confirmed everywhere: the speech reached only a part of them, or its tracks contradict each other in a stretch. Every line stays where it is if more is confirmed |
+| `checking` | the proof runs or waits (for speech, for its turn), the timing by the speech can still improve, or it would be `part` and the speech of the playing file can still confirm more |
 | `no` | the proof ended and could not prove this subtitle on this file |
-| absent | not covered: no file named, not Turkish, only the foreign parts, an AI translation, an OpenSubtitles hash match |
+| absent | not covered: no file named, not Turkish, only the foreign parts, an AI translation of a subtitle that is not proven on the file, an OpenSubtitles hash match |
 
-An answer that is not partial and `yes` or `no` is final for the players. `checking` is `no-store`, and so is an answer whose
-proof is tried again later because something it needed failed.
+An answer that is not partial and `yes`, `part` (state `proven`, `replaced` or `original`) or `no` is final for the players; with the state `proven` any value is. `checking` is `no-store`, and so is an answer whose
+proof is tried again later because something it needed failed, and a `part` that more speech can still make `yes`.
 
 `pending`, `live` and `failed` answers are `no-store`; the final ones may be cached (`max-age=86400`). A partial
 answer has the `NOTE nextflix-partial` line and `X-Subtitle-Partial: 1`; ask again every 15 s (every 5 s while it is
@@ -702,14 +703,16 @@ is in another language), the players ask `subalt` for a release that carries it 
   Only `/api/subtitles/file` downloads: listing only searches, and one id is downloaded once (concurrent requests share
   the download, later ones and `refresh=1` lists use the cached file).
 - SubDL: search by `tmdb_id` + type (+ season/episode, and a second `full_season=1` query for packs) with `unpack=1`, so a
-  pack's single episode file is downloaded directly; otherwise the episode is picked from the zip.
+  pack's single episode file is downloaded directly; otherwise the episode is picked from the zip. Downloads carry the
+  key in the `X-Api-Key` header (never sent to another host); without it many answer 403 `download_token_required`.
 - SubSource (`api.subsource.net/api/v1`, key in the `X-API-Key` header): each season of a show is its own title,
   found by IMDb id (`movies/search?searchType=imdb&season=N`, cached 6 h), then one `subtitles` listing per language.
   Items whose release names name another episode are dropped (anime absolute numbers like `- 02` count); items naming
   none are season packs, whose episode is picked from the zip.
 - turkcealtyazi.org: the title page is found by IMDb id (`/tt<id>/`, via TMDB external ids), the download is the page's
   POST form (`/ind`) returning a zip. At most one request every 2 s server-wide, pages cached 24 h on disk, a clear
-  User-Agent; on a Cloudflare challenge the page is loaded through FlareSolverr and its cookies are reused. RAR archives
+  User-Agent; on a Cloudflare challenge the page is loaded through FlareSolverr and its cookies are reused. A download
+  that answers 5xx or no subtitle is asked for once more with the form of a new page. RAR archives
   are not supported (none seen so far).
 - subf2m.co (the Subscene archive; most Turkish subtitles of older films and series): its search is disallowed in
   robots.txt, so the title page is guessed from the TMDB English (then original) title in Subscene's path style
@@ -785,11 +788,16 @@ live after a complete one), then subtitles timed to the file, then the rest; wit
 first, then English without HI, English, without HI, any. OpenSubtitles comes after all others unless its file is on
 disk; forced, quota-blocked and `poor` (not fitting the file) subtitles are never used. Targets and English are
 added to the searched languages. Its file answer is the source exactly as served for the player (timed for the file
-like any provider subtitle, and following later re-timing) with every cue in the source's timing; when the source
+like any provider subtitle, and following later re-timing; into Turkish at its proven line times when the file has them) with every cue in the source's timing; when the source
 turns out not to fit the file (`poor` timing), another listed subtitle is translated instead (an OpenSubtitles
 download may be used for it). Sound notes, music notes and speaker labels of HI sources are removed before
 translating (an SDH track loses its sound-only cues). A language that has a subtitle gets no `ai` item; when that
 subtitle has holes, they are filled instead (see [Holes](#holes)).
+
+Without Claude (off, or its account held) a file with proven line times and no Turkish subtitle gets an `ai` item with the
+author `Offline`: a machine translation by the local service ([ARCHITECTURE.md](ARCHITECTURE.md#proven-line-times-modulessubtitleslinesgo)).
+It appears in a later list than the first, because the English subtitle has to be proven on the file before. Its answers
+are partial and carry the notes below while it is made; 502 `{error, ai: true}` when the service or the subtitle is gone.
 
 Once a player asks, the whole source is translated in the background: the lines from `t` on first (first request 20
 lines, then up to 60; 3 requests at a time, 6 in total), then the lines before `t`, nearest first; a seek moves the
@@ -858,7 +866,7 @@ log-safe tokens (Turkish letters folded to ASCII, other characters `_`, at most 
   before TV app 0.1.24 its first 24 chars, the same for every subtitle timed for one file; the server's timing lines
   of a subtitle served for a file end in the same `id=`), `cues`, `partial`, `sync`
   (raw `X-Subtitle-Sync`; `-` none, `hidden` when the browser cannot read it on a cross-origin answer), `proven`
-  (optional: `X-Subtitle-Proven`, `yes`, `no` or `checking`), `why` (`open`
+  (optional: `X-Subtitle-Proven`, `yes`, `part`, `no` or `checking`), `why` (`open`
   the file's first default pick, `auto` a later pick by the player (fuller list, late upload), `user`, `fallback` (the
   one before gave no cues), `poll` (the subtitle asked again)), `first` / `last` (start of the first / last cue,
   0.1 s), `subdelay` (s, + shows them later); the first event of a subtitle also has `lang`, `provider` (`source` of
