@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import RowsScreen from '../components/RowsScreen';
 import type { RowDef } from '../components/Row';
-import { invalidate } from '../lib/http';
 import { useI18n, type I18n, type MessageKey } from '../lib/i18n';
 import { getProfile, getProfileId, profileLocale } from '../lib/profile';
 import { useQuery } from '../lib/useQuery';
@@ -59,8 +58,6 @@ export default function HomeScreen() {
   const { t } = i18n;
   const pid = getProfileId() ?? 0;
   const locale = profileLocale();
-  // Bumped after playback: Continue Watching and recommendations load again
-  const [reload, setReload] = useState(0);
   const hq = useMemo(() => homeQuery(locale), [locale]);
   const pq = useMemo(() => personalQueries(pid, locale), [pid, locale]);
   const [homeRetry, setHomeRetry] = useState(0);
@@ -72,8 +69,8 @@ export default function HomeScreen() {
     const id = window.setTimeout(() => setHomeRetry(n => n + 1), HOME_RETRY_MS * (homeRetry + 1));
     return () => window.clearTimeout(id);
   }, [incomplete, homeRetry]);
-  const cw = useQuery(pq.cw.key, pq.cw.load, pq.cw.ttl, reload, { initial: pq.cw.initial });
-  const recs = useQuery(pq.recs.key, pq.recs.load, pq.recs.ttl, reload, { initial: pq.recs.initial });
+  const cw = useQuery(pq.cw.key, pq.cw.load, pq.cw.ttl, 0, { initial: pq.cw.initial });
+  const recs = useQuery(pq.recs.key, pq.recs.load, pq.recs.ttl, 0, { initial: pq.recs.initial });
   const favs = useQuery(pq.favs.key, pq.favs.load, pq.favs.ttl, 0, { initial: pq.favs.initial });
 
   const f = home.data ? home.data.feeds : null;
@@ -132,11 +129,6 @@ export default function HomeScreen() {
       rows={rows}
       ready={!!home.data || home.failed}
       surprise
-      onPlayed={() => {
-        invalidate('|cw');
-        invalidate('|recs');
-        setReload(n => n + 1);
-      }}
     />
   );
 }

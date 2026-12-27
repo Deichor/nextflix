@@ -155,6 +155,77 @@ class DetailLogicTest {
         assertFalse(isFuture("bad", today))
     }
 
+    private fun episode(season: Int, episode: Int, name: String = "Name $episode", overview: String = "About $episode") =
+        EpisodeInfo(episode, season, name, overview, "", 45, "2020-01-01")
+
+    @Test
+    fun aboutIsTheEpisodeOfAStartedShow() {
+        val d = details(MediaType.Tv, seasons).copy(overview = "The show")
+        val entries = listOf(progress(MediaType.Tv, 1, 1, pos = 990.0))
+        val plan = planOf(d, entries)
+        val episodes = listOf(episode(1, 1), episode(1, 2), episode(1, 3))
+        assertEquals(About("Name 2", "About 2"), aboutOf(d, plan, entries, episodes))
+        assertNull(aboutOf(d, plan, entries, null))
+        // A placeholder says nothing: the show's own synopsis
+        assertEquals(About("", "The show"), aboutOf(d, plan, entries, listOf(episode(1, 2, name = "Episode 2", overview = ""))))
+    }
+
+    @Test
+    fun aboutIsTheTitleOtherwise() {
+        val show = details(MediaType.Tv, seasons).copy(overview = "The show")
+        assertNull(aboutOf(show, null, null, null))
+        assertEquals(About("", "The show"), aboutOf(show, planOf(show, emptyList()), emptyList(), null))
+        val film = details(MediaType.Movie).copy(overview = "The film")
+        val entries = listOf(progress(MediaType.Movie, pos = 500.0))
+        assertEquals(About("", "The film"), aboutOf(film, planOf(film, entries), entries, null))
+    }
+
+    @Test
+    fun seasonIsFinishedWhenEveryEpisodeIs() {
+        val entries = listOf(
+            progress(MediaType.Tv, 1, 1, pos = 990.0),
+            progress(MediaType.Tv, 1, 2, pos = 920.0),
+            progress(MediaType.Tv, 2, 1, pos = 990.0),
+        )
+        assertFalse(seasonFinished(seasons[0], entries + progress(MediaType.Tv, 1, 3, pos = 919.0)))
+        assertTrue(seasonFinished(seasons[0], entries + progress(MediaType.Tv, 1, 3, pos = 920.0)))
+        assertFalse(seasonFinished(seasons[1], entries))
+        assertFalse(seasonFinished(SeasonInfo(3, 0), emptyList()))
+    }
+
+    @Test
+    fun episodeMarks() {
+        val entries = listOf(
+            progress(MediaType.Tv, 1, 2, pos = 400.0, t = "2026-02-01T00:00:00Z"),
+            progress(MediaType.Tv, 1, 1, pos = 950.0),
+            progress(MediaType.Tv, 1, 3, pos = 0.0),
+        )
+        assertEquals(WatchMarks(0.4f, finished = false, last = true, minutesLeft = 10), watchMarks(episode(1, 2), entries))
+        assertEquals(WatchMarks(0.95f, finished = true, last = false, minutesLeft = null), watchMarks(episode(1, 1), entries))
+        assertEquals(WatchMarks(), watchMarks(episode(1, 3), entries))
+        assertEquals(WatchMarks(), watchMarks(episode(2, 1), entries))
+        assertEquals(WatchMarks(), watchMarks(episode(1, 1), emptyList()))
+    }
+
+    @Test
+    fun listOpensOnTheEpisodeOfThePlan() {
+        val plan = PlayPlan(null, EpisodeRef(1, 3), false)
+        assertEquals(2, startIndex(plan, listOf(episode(1, 1), episode(1, 2), episode(1, 3))))
+        assertEquals(0, startIndex(plan, listOf(episode(2, 1), episode(2, 2), episode(2, 3))))
+        assertEquals(0, startIndex(null, listOf(episode(1, 1))))
+    }
+
+    @Test
+    fun listStartLeavesTheItemAboveTheBottomEdge() {
+        // Items of 100 with gaps of 10 in a view of 400
+        fun start(index: Int) = listStart(index, item = 100, step = 110, top = 8, pad = 60, viewport = 400)
+        assertEquals(0 to 0, start(0))
+        assertEquals(0 to 0, start(2))
+        val (first, offset) = start(5)
+        // Top of item 5 in the view
+        assertEquals(400 - 60 - 100, 8 + (5 - first) * 110 - offset)
+    }
+
     @Test
     fun minutesLeftIsAtLeastOne() {
         assertEquals(1, minutesLeft(progress(MediaType.Movie, pos = 990.0)))

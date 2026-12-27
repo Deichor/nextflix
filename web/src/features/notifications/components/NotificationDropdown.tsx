@@ -4,7 +4,8 @@ import React, { useEffect } from "react";
 import { Bell } from "lucide-react";
 import type { Notification } from "@/features/notifications/types";
 import { useNavigate } from "@/shared/navigation/useNavigate";
-import { notificationHref } from "@/features/notifications/links";
+import { openTitle } from "@/features/catalog/titleModal";
+import { notificationTarget } from "@/features/notifications/links";
 import { notificationMessage, notificationTitle, relativeTime } from "@/features/notifications/display";
 import {
   markNotificationRead,
@@ -48,7 +49,9 @@ const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ isOpen, onC
 
   const open = (n: Notification) => {
     void markNotificationRead(n.id);
-    navigate.push(notificationHref(n) ?? "/notifications");
+    const target = notificationTarget(n);
+    if (target) openTitle(target);
+    else navigate.push("/notifications");
     onClose();
   };
 

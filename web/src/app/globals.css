@@ -513,5 +513,8 @@ html {
     padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
   }
 }
+/* Width of the page scrollbar while the title modal hides it, so nothing jumps sideways */
+body { padding-right: var(--nf-scroll-gap, 0px); }
+
 /* A modal that sits inside a stacking context (e.g. the Surprise sheet in <main>) must not end up under the tab bar */
 body:has([aria-modal="true"]) .nf-tabbar { display: none; }

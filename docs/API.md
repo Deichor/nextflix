@@ -214,6 +214,7 @@ the Turkish TMDB details (cached 24 h); ranks are unchanged and titles without a
 | GET | `/api/tmdb/movie/popular` |
 | GET | `/api/tmdb/discover/movie` |
 | GET | `/api/tmdb/movie/:id/images` |
+| GET | `/api/tmdb/tv/:id/images` |
 | GET | `/api/tmdb/movie/:id/similar` |
 | GET | `/api/tmdb/movie/:id/recommendations` |
 | GET | `/api/tmdb/tv/:id/similar` |
@@ -227,7 +228,7 @@ the Turkish TMDB details (cached 24 h); ranks are unchanged and titles without a
 All catalog answers follow `X-Lang`; lists and details are cached 24 h per language (seasons 6 h, search pools 15 min).
 An expired list (up to 7 days old) is answered at once while the server refreshes it in the background; expired
 movie/TV details wait for the refresh. With `X-Lang: tr`,
-`/api/tmdb/movie/:id/images` lists only Turkish, English and language-less images (`include_image_language=tr,en,null`),
+`/api/tmdb/movie/:id/images` and `/api/tmdb/tv/:id/images` list only Turkish, English and language-less images (`include_image_language=tr,en,null`),
 and details videos include English trailers (`include_video_language=tr,en,null`).
 
 ### Home

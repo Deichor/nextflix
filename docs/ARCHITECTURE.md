@@ -91,7 +91,7 @@ A module usually has `model.go`, `repository.go`, `service.go`, `handler.go` and
 | Feature (`web/src/features/…`) | Routes |
 |---|---|
 | `home` | `/` |
-| `catalog` | `/movies`, `/tv-shows`, `/new-popular`, `/tmdb-movie/[id]` |
+| `catalog` | `/movies`, `/tv-shows`, `/new-popular`; the title modal on every page (`/tmdb-movie/[id]` redirects to it) |
 | `search` | `/search` |
 | `surprise` | – ("Surprise me" button and modal, used by `home` and `search`) |
 | `favorites` | `/favorites` (`/my-list` redirects here) |
@@ -100,6 +100,17 @@ A module usually has `model.go`, `repository.go`, `service.go`, `handler.go` and
 | `settings` | `/settings` |
 | `watch` | player, Watch button, seasons/episodes, Continue Watching row (used by other features) |
 | `shell` | navbar, phone tab bar and page shell |
+
+### Title modal
+
+A click on a title or a Continue Watching card opens its details over the current page
+(`catalog/components/TitleModal.tsx`, rendered once in the root layout); only the Play buttons start playback.
+The open title is the query parameter `?title=<movie|tv>-<tmdb id>` of whatever page is showing
+(`catalog/titleModal.ts`): `openTitle()` pushes it with `history.pushState`, so the page underneath stays mounted,
+Back closes the modal and the URL can be shared. On the TV apps the same click opens their detail screen.
+On webOS (`tv/webos/src/screens/DetailScreen.tsx`) and Android TV (`tv/android/feature/detail`) that screen is a menu,
+Play / Episodes / More Like This; the last two open a list over the same background (seasons on the left, their episodes
+on the right) and Back returns to the menu.
 
 ### Rules
 
@@ -848,8 +859,8 @@ wired in `main.go`) before answering:
 A film that is only in cinemas (`in_theaters`) can still be watched as a cinema recording when the viewer asks for it:
 the web and TV detail pages show a secondary "Sinema kaydını yine de izle" / "Watch the cinema recording anyway" button
 under the theater banner (movies only). The first press shows a one-line warning (low picture and sound quality), the
-second plays with `cinema=1` (web: `CinemaRecordingButton`; TV: the button in the detail actions, reachable with the
-D-pad, its warning in the action caption). Every call of that playback carries the flag (`StreamMeta.cinema` →
+second plays with `cinema=1` (web: `CinemaRecordingButton`; TV: next to Play in the detail
+menu, its warning under the menu or in the action caption). Every call of that playback carries the flag (`StreamMeta.cinema` →
 `paramsOf`: resolve, prefetch, sidegrade, upgrade, subalt, release), and the players show a neutral "Sinema kaydı" /
 "Cinema recording" badge (lucide clapperboard, #e5e5e5) like the TorBox one.
 
@@ -2281,7 +2292,7 @@ profile that loves The Godfather Part II use 5 seeds, 12 main genres and 8 non-E
 presses split 50 / 24 / 26 % and The Godfather Part II seeds 10 % of the taste picks.
 
 Clients: web `features/surprise` (`SurpriseButton` + `SurpriseModal`: backdrop, logo, reason, overview, Play /
-Details / Something else; Play on the home page uses the page's player, elsewhere the detail page with `?play=1`;
+Details / Something else; Play on the home page uses the page's player, elsewhere the title modal opens and starts it;
 the last 30 picks of the tab go out as `exclude`), as a centered pill under the last row of the home page
 (`home/components/HomeSurprise`) and next to the search field. TV: a centered button under the last home row
 (`RowsScreen` `surprise`, `data-nav-id="home-surprise"`), reached with Down from the last row; while it has focus the

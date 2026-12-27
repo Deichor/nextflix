@@ -3,6 +3,7 @@ import "./globals.css";
 import { NavigationLoaderProvider } from "@/shared/navigation/NavigationLoaderContext";
 import NavigationLoader from "@/shared/navigation/NavigationLoader";
 import ImageGuard from "@/shared/ui/ImageGuard";
+import TitleModalHost from "@/features/catalog/components/TitleModal";
 import ProfileGate from "@/features/profiles/components/ProfileGate";
 import { I18nProvider } from "@/shared/i18n/I18nProvider";
 import { Suspense } from "react";
@@ -124,7 +125,10 @@ export default function RootLayout({
             <Suspense fallback={<div className="min-h-screen bg-[#141414]" />}>
               <ImageGuard />
               <NavigationLoader />
-              <ProfileGate>{children}</ProfileGate>
+              <ProfileGate>
+                {children}
+                <TitleModalHost />
+              </ProfileGate>
             </Suspense>
           </NavigationLoaderProvider>
         </I18nProvider>

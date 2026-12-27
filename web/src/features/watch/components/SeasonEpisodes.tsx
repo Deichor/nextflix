@@ -1,15 +1,17 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
-import { CalendarClock, ChevronDown, Play } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Play } from 'lucide-react';
 import { useFormat, useT } from '@/shared/i18n';
-import { getActiveProfileId } from '@/shared/lib/profile';
+import { SectionExpander } from '@/features/catalog/components/DetailParts';
 import {
   EpisodeInfo,
   SeasonInfo,
   StreamProgress,
+  cachedSeasonEpisodes,
+  findProgress,
   getSeasonEpisodes,
-  getTitleProgress,
+  isFinished,
   progressPercent,
   isFutureDate,
   isPlaceholderEpisodeName,
@@ -18,149 +20,219 @@ import {
 interface SeasonEpisodesProps {
   tmdbId: number;
   seasons: SeasonInfo[];
-  /** Season shown first (e.g. the one being watched) */
-  initialSeason?: number;
+  /** The episode Play would start: its season is shown first and its row is highlighted */
+  current?: { season: number; episode: number } | null;
+  /** Saved entries of the show (getTitleProgress) */
+  entries: StreamProgress[];
   /** Image used when an episode has no still */
   fallbackImage?: string;
-  /** Change it to reload per-episode progress (e.g. after the player closes) */
-  refreshKey?: number;
   onPlay: (season: number, episode: EpisodeInfo, progress: StreamProgress | null) => void;
 }
 
-const NO_EPISODES: EpisodeInfo[] = [];
-const NO_PROGRESS: Record<number, StreamProgress> = {};
+const COLLAPSED = 10;
+
+// TMDB's own default names
+const PLAIN_SEASON = /^(Season|Sezon) \d+$|^\d+\. Sezon$/i;
+
+function useSeasonName() {
+  const t = useT();
+  return (s: SeasonInfo) => (s.name && !PLAIN_SEASON.test(s.name) ? s.name : t('detail.season', { n: s.season_number }));
+}
+
+function SeasonSelect({ seasons, value, watched, onChange }: {
+  seasons: SeasonInfo[];
+  value: number;
+  /** Every episode of the season is finished */
+  watched: (s: SeasonInfo) => boolean;
+  onChange: (season: number) => void;
+}) {
+  const t = useT();
+  const nameOf = useSeasonName();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const selected = seasons.find(s => s.season_number === value) || seasons[0];
+
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    const onDown = (e: PointerEvent) => { if (!rootRef.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [open]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!open) return;
+    if (e.key === 'Escape') {
+      // Closes the list only, not the modal around it
+      e.stopPropagation();
+      setOpen(false);
+      rootRef.current?.querySelector('button')?.focus();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const options = Array.from(listRef.current?.children || []) as HTMLElement[];
+      const i = options.indexOf(document.activeElement as HTMLElement);
+      options[(i + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="relative" onKeyDown={onKeyDown}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex items-center gap-6 rounded border border-[#4d4d4d] bg-[#242424] px-4 py-2 text-base font-semibold text-white md:text-lg"
+      >
+        {nameOf(selected)}
+        <ChevronDown className="h-5 w-5" />
+      </button>
+      {open && (
+        <div
+          ref={listRef}
+          role="listbox"
+          className="scrollbar-thin absolute right-0 top-full z-20 mt-0.5 max-h-80 min-w-full overflow-y-auto border border-[#4d4d4d] bg-[#242424] py-1.5"
+        >
+          {seasons.map(s => (
+            <button
+              key={s.season_number}
+              type="button"
+              role="option"
+              aria-selected={s.season_number === value}
+              onClick={() => { onChange(s.season_number); setOpen(false); }}
+              className="flex w-full items-baseline gap-2 whitespace-nowrap px-4 py-2 text-left font-semibold text-white hover:bg-[#424242] focus:bg-[#424242] focus:outline-none"
+            >
+              {nameOf(s)}
+              <span className="text-sm font-normal text-white/80">({t('detail.episodeCount', { count: s.episode_count })})</span>
+              {watched(s) && <Check className="ml-auto h-4 w-4 shrink-0 self-center" aria-label={t('detail.watched')} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Netflix-style season selector + episode list with per-episode progress
-export default function SeasonEpisodes({ tmdbId, seasons, initialSeason, fallbackImage, refreshKey = 0, onPlay }: SeasonEpisodesProps) {
+export default function SeasonEpisodes({ tmdbId, seasons, current, entries, fallbackImage, onPlay }: SeasonEpisodesProps) {
   const t = useT();
   const f = useFormat();
-  const [season, setSeason] = useState<number>(initialSeason || seasons[0]?.season_number || 1);
-  // A new initialSeason (e.g. the one being watched changed) selects it
-  const [prevInitial, setPrevInitial] = useState(initialSeason);
-  if (initialSeason !== prevInitial) {
-    setPrevInitial(initialSeason);
-    if (initialSeason) setSeason(initialSeason);
-  }
+  const nameOf = useSeasonName();
+  const [picked, setPicked] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const season = picked ?? current?.season ?? seasons[0]?.season_number ?? 1;
 
-  const episodeCount = seasons.find(s => s.season_number === season)?.episode_count ?? 0;
-  const listKey = `${tmdbId}:${season}:${episodeCount}`;
+  const info = seasons.find(s => s.season_number === season);
+  const episodeCount = info?.episode_count ?? 0;
+  const listKey = `${tmdbId}:${season}`;
   // Loaded lists are tagged with what they were loaded for; anything else is still loading
   const [loaded, setLoaded] = useState<{ key: string; episodes: EpisodeInfo[] } | null>(null);
-  const loading = !loaded || loaded.key !== listKey;
-  const episodes = loading ? NO_EPISODES : loaded.episodes;
-  const [progressFor, setProgressFor] = useState<{ episodes: EpisodeInfo[]; map: Record<number, StreamProgress> } | null>(null);
-  const progress = progressFor && progressFor.episodes === episodes ? progressFor.map : NO_PROGRESS;
+  const episodes = loaded?.key === listKey ? loaded.episodes : null;
 
   useEffect(() => {
     if (episodeCount <= 0) return;
     let cancelled = false;
-    getSeasonEpisodes(tmdbId, { season_number: season, episode_count: episodeCount }).then(eps => {
-      if (!cancelled) setLoaded({ key: `${tmdbId}:${season}:${episodeCount}`, episodes: eps });
-    });
+    cachedSeasonEpisodes(tmdbId, season)
+      .then(eps => (eps.length > 0 ? eps : getSeasonEpisodes(tmdbId, { season_number: season, episode_count: episodeCount })))
+      .then(eps => { if (!cancelled) setLoaded({ key: `${tmdbId}:${season}`, episodes: eps }); });
     return () => { cancelled = true; };
   }, [tmdbId, season, episodeCount]);
 
-  // One request for the whole title, then keep this season's episodes
-  useEffect(() => {
-    const pid = getActiveProfileId();
-    if (!pid || episodes.length === 0) return;
-    let cancelled = false;
-    getTitleProgress(pid, 'tv', tmdbId).then(list => {
-      if (cancelled) return;
-      const map: Record<number, StreamProgress> = {};
-      list.forEach(p => { if (p.season === season && !map[p.episode]) map[p.episode] = p; });
-      setProgressFor({ episodes, map });
-    });
-    return () => { cancelled = true; };
-  }, [tmdbId, season, episodes, refreshKey]);
-
   if (seasons.length === 0) return null;
 
+  // Newest first
+  const lastWatched = entries[0];
+  const seasonDone = (s: SeasonInfo) =>
+    entries.filter(p => p.season === s.season_number && isFinished(p)).length >= s.episode_count;
+  const currentEpisode = current?.season === season ? current.episode : 0;
+  // The list opens far enough to show the current episode
+  const isExpanded = expanded ?? currentEpisode > COLLAPSED;
+  const visible = isExpanded ? episodes : episodes?.slice(0, COLLAPSED);
+
   return (
-    <section className="mt-2">
-      <div className="flex items-center justify-between gap-4 mb-4">
-        <h2 className="text-white text-xl md:text-2xl font-bold">{t('detail.episodes')}</h2>
+    <section>
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <h2 className="text-2xl font-semibold text-white">{t('detail.episodes')}</h2>
         {seasons.length > 1 ? (
-          <div className="relative">
-            <select
-              value={season}
-              onChange={e => setSeason(Number(e.target.value))}
-              className="appearance-none bg-[#242424] text-white font-semibold text-sm md:text-base border border-[#4d4d4d] rounded pl-4 pr-10 py-2 cursor-pointer focus:outline-none focus:border-white"
-            >
-              {seasons.map(s => (
-                <option key={s.season_number} value={s.season_number} className="bg-[#242424]">
-                  {s.name && !/^Season \d+$/i.test(s.name) ? s.name : t('detail.season', { n: s.season_number })} ({t('detail.episodeCount', { count: s.episode_count })})
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-4 h-4 text-white absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <SeasonSelect seasons={seasons} value={season} watched={seasonDone} onChange={s => { setPicked(s); setExpanded(null); }} />
         ) : (
-          <span className="text-[#b3b3b3] text-sm md:text-base">{t('detail.season', { n: season })}</span>
+          <span className="text-base text-white md:text-lg">{nameOf(seasons[0])}</span>
         )}
       </div>
 
-      <div className="divide-y divide-[#404040] border-y border-[#404040]">
-        {loading && episodes.length === 0 && (
-          <div className="py-10 text-center text-[#b3b3b3] text-sm">{t('detail.loadingEpisodes')}</div>
-        )}
-        {episodes.map(ep => {
-          const p = progress[ep.episode_number] || null;
-          const pct = p ? progressPercent(p) : 0;
-          const img = ep.still_path ? `/tmdb-img/t/p/w300${ep.still_path}` : fallbackImage;
-          // Not aired yet: dimmed, with its air date, and not playable
-          const upcoming = isFutureDate(ep.air_date);
-          const name = isPlaceholderEpisodeName(ep) ? t('detail.episode', { n: ep.episode_number }) : ep.name;
-          return (
-            <button
-              key={`${ep.season_number}-${ep.episode_number}`}
-              onClick={() => { if (!upcoming) onPlay(season, ep, p); }}
-              disabled={upcoming}
-              aria-disabled={upcoming}
-              className={`group w-full flex items-center gap-3 md:gap-5 px-2 md:px-4 py-4 text-left rounded transition-colors focus:outline-none ${upcoming ? 'cursor-default opacity-50' : 'hover:bg-[#333] focus:bg-[#333]'}`}
-            >
-              <span className="hidden sm:block w-6 shrink-0 text-center text-[#d2d2d2] text-xl md:text-2xl">{ep.episode_number}</span>
-              <div className="relative shrink-0 w-32 md:w-40 aspect-video rounded overflow-hidden bg-[#2f2f2f]">
-                {img ? (
-                  <img src={img} alt={name} loading="lazy" className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-[#b3b3b3] text-xs">{ep.episode_number}</div>
-                )}
-                {!upcoming && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/40 transition-colors">
-                    <span className="w-9 h-9 rounded-full border-2 border-white bg-black/50 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                      <Play className="w-4 h-4 text-white fill-current translate-x-px" />
+      {!visible && Array.from({ length: Math.min(episodeCount, 4) }, (_, i) => (
+        <div key={i} className="flex items-center gap-4 border-b border-[#404040] px-2 py-4 sm:px-4 sm:py-5">
+          <div className="ml-0 aspect-video w-28 shrink-0 animate-pulse rounded bg-[#2f2f2f] sm:ml-12 sm:w-[18%]" />
+          <div className="h-4 w-1/3 animate-pulse rounded bg-[#2f2f2f]" />
+        </div>
+      ))}
+      {visible?.map(ep => {
+        const p = findProgress(entries, season, ep.episode_number);
+        const pct = p ? progressPercent(p) : 0;
+        const watched = !!p && isFinished(p);
+        const minutesLeft = p && !watched && pct > 0 ? Math.max(1, Math.round((p.duration - p.position) / 60)) : 0;
+        const img = ep.still_path ? `/tmdb-img/t/p/w300${ep.still_path}` : fallbackImage;
+        // Not aired yet: dimmed, with its air date, and not playable
+        const upcoming = isFutureDate(ep.air_date);
+        const isCurrent = ep.episode_number === currentEpisode;
+        const name = isPlaceholderEpisodeName(ep) ? t('detail.episode', { n: ep.episode_number }) : ep.name;
+        return (
+          <button
+            key={ep.episode_number}
+            type="button"
+            onClick={() => onPlay(season, ep, p)}
+            disabled={upcoming}
+            aria-current={isCurrent || undefined}
+            className={`group flex w-full items-center gap-3 border-b border-[#404040] px-2 py-4 text-left focus-visible:-outline-offset-2 sm:gap-4 sm:px-4 sm:py-5 ${
+              isCurrent ? 'rounded bg-[#333]' : ''
+            } ${upcoming ? 'opacity-50' : ''}`}
+          >
+            <span className="hidden w-8 shrink-0 text-center text-2xl text-[#d2d2d2] sm:block">{ep.episode_number}</span>
+            <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded bg-[#2f2f2f] sm:w-[18%]">
+              {!!img && <img src={img} alt="" loading="lazy" className={`h-full w-full object-cover ${watched ? 'opacity-55' : ''}`} />}
+              {watched && (
+                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-black">
+                  <Check className="h-3.5 w-3.5" strokeWidth={3} aria-label={t('detail.watched')} />
+                </span>
+              )}
+              {!upcoming && (
+                <span className="absolute inset-0 m-auto flex h-10 w-10 items-center justify-center rounded-full border border-white bg-black/50 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <Play className="h-5 w-5 translate-x-px fill-current text-white" />
+                </span>
+              )}
+              {pct > 0 && (
+                <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#5a5a5a]/80">
+                  <span className="block h-full bg-[#E50914]" style={{ width: `${pct}%` }} />
+                </span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-semibold text-white sm:text-base">
+                  <span className="sm:hidden">{ep.episode_number}. </span>{name}
+                  {!!p && p === lastWatched && (
+                    <span className="ml-2.5 inline-block whitespace-nowrap rounded-sm bg-[#E50914] px-1.5 py-0.5 align-middle text-xs font-bold leading-4">
+                      {t('detail.lastWatched')}
                     </span>
-                  </div>
-                )}
-                {pct > 0 && (
-                  <div className="absolute bottom-0 inset-x-0 h-[3px] bg-[#5a5a5a]/80">
-                    <div className="h-full bg-[#E50914]" style={{ width: `${pct}%` }} />
-                  </div>
-                )}
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-baseline justify-between gap-3">
-                  <p className="text-white font-semibold text-sm md:text-base truncate">
-                    <span className="sm:hidden">{ep.episode_number}. </span>{name}
-                  </p>
-                  {upcoming ? (
-                    <span className="flex items-center gap-1 text-[#d2d2d2] text-xs md:text-sm shrink-0">
-                      <CalendarClock className="w-4 h-4" />
-                      {t('availability.airsOn', { date: f.date(ep.air_date) })}
-                    </span>
-                  ) : (
-                    ep.runtime > 0 && <span className="text-[#d2d2d2] text-sm shrink-0">{f.duration(ep.runtime)}</span>
                   )}
-                </div>
-                {!!ep.overview && (
-                  <p className="text-[#b3b3b3] text-xs md:text-sm mt-1 line-clamp-2 md:line-clamp-3">{ep.overview}</p>
-                )}
+                </p>
+                <span className="shrink-0 text-sm text-white sm:text-base">
+                  {upcoming
+                    ? t('availability.airsOn', { date: f.date(ep.air_date) })
+                    : minutesLeft > 0
+                      ? t('player.timeLeft', { time: f.duration(minutesLeft) })
+                      : ep.runtime > 0 ? f.duration(ep.runtime) : ''}
+                </span>
               </div>
-            </button>
-          );
-        })}
-      </div>
+              {!!ep.overview && <p className="mt-1.5 line-clamp-2 text-sm leading-5 text-[#d2d2d2] sm:line-clamp-3">{ep.overview}</p>}
+            </div>
+          </button>
+        );
+      })}
+      {!!episodes && episodes.length > COLLAPSED && (
+        <SectionExpander expanded={isExpanded} onToggle={() => setExpanded(!isExpanded)} />
+      )}
     </section>
   );
 }

@@ -5,6 +5,9 @@ import com.nextflix.tv.core.i18n.Localized
 internal interface DetailStrings {
     val episodes: String
     fun season(n: Int): String
+    fun episodeCount(count: Int): String
+    val watched: String
+    val lastWatched: String
     val moreLikeThis: String
     val cast: String
     val genres: String
@@ -28,6 +31,9 @@ internal interface DetailStrings {
 internal object DetailEn : DetailStrings {
     override val episodes = "Episodes"
     override fun season(n: Int) = "Season $n"
+    override fun episodeCount(count: Int) = if (count == 1) "1 Episode" else "$count Episodes"
+    override val watched = "Watched"
+    override val lastWatched = "Last watched"
     override val moreLikeThis = "More Like This"
     override val cast = "Cast"
     override val genres = "Genres"
@@ -49,6 +55,9 @@ internal object DetailEn : DetailStrings {
 internal object DetailTr : DetailStrings {
     override val episodes = "Bölümler"
     override fun season(n: Int) = "$n. Sezon"
+    override fun episodeCount(count: Int) = "$count Bölüm"
+    override val watched = "İzlendi"
+    override val lastWatched = "En son izlenen"
     override val moreLikeThis = "Benzerleri"
     override val cast = "Oyuncular"
     override val genres = "Türler"

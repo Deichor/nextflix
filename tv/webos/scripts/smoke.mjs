@@ -175,12 +175,13 @@ await key('ArrowDown', 1, 400);
 await key('Enter', 1, 600);
 await waitFor('.detail-top', 'tv-detail', 60000);
 await sleep(2500);
-await key('ArrowDown', 2, 600);
+await key('ArrowDown', 1, 600);
+await key('Enter', 1, 600);
 await sleep(2000);
 await shot('16-tv-detail-episodes');
 
-// Settings
-await key('Escape', 1, 800);
+// Settings (Back closes the episode list, then the page)
+await key('Escape', 2, 800);
 await navTo('nav-settings');
 await sleep(1200);
 await shot('17-settings');

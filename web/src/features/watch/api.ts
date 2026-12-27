@@ -829,16 +829,16 @@ export interface PauseInfo {
 }
 
 const pauseInfoCache = new Map<string, Promise<PauseInfo | null>>();
-const pauseSeasonCache = new Map<string, { at: number; p: Promise<EpisodeInfo[]> }>();
+const seasonCache = new Map<string, { at: number; p: Promise<EpisodeInfo[]> }>();
 
 // getSeasonEpisodes once per season for all of its episodes; failures (no episodes) are not kept
-function pauseSeasonEpisodes(tmdbId: number, season: number): Promise<EpisodeInfo[]> {
+export function cachedSeasonEpisodes(tmdbId: number, season: number): Promise<EpisodeInfo[]> {
   const key = `${contentLang()}|${tmdbId}|${season}`;
-  const hit = pauseSeasonCache.get(key);
+  const hit = seasonCache.get(key);
   if (hit && Date.now() - hit.at < DETAILS_TTL_MS) return hit.p;
   const p = getSeasonEpisodes(tmdbId, { season_number: season, episode_count: 0 });
-  pauseSeasonCache.set(key, { at: Date.now(), p });
-  p.then(eps => { if (eps.length === 0) pauseSeasonCache.delete(key); });
+  seasonCache.set(key, { at: Date.now(), p });
+  p.then(eps => { if (eps.length === 0) seasonCache.delete(key); });
   return p;
 }
 
@@ -859,7 +859,7 @@ export function getPauseInfo(m: StreamMeta): Promise<PauseInfo | null> {
   if (p) return p;
   p = (async (): Promise<PauseInfo | null> => {
     if (m.media_type === 'tv' && m.season && m.episode) {
-      const [eps, d] = await Promise.all([pauseSeasonEpisodes(m.tmdb_id, m.season), getTitleDetails(m.tmdb_id, 'tv')]);
+      const [eps, d] = await Promise.all([cachedSeasonEpisodes(m.tmdb_id, m.season), getTitleDetails(m.tmdb_id, 'tv')]);
       const ep = eps.find(e => e.episode_number === m.episode);
       // Nothing to show yet: let the next pause retry
       if (!ep?.overview && !d) return null;

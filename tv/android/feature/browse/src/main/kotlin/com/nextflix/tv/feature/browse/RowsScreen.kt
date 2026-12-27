@@ -41,7 +41,6 @@ import com.nextflix.tv.core.i18n.LocalAppLanguage
 import com.nextflix.tv.core.i18n.strings
 import com.nextflix.tv.core.model.StreamProgress
 import com.nextflix.tv.core.model.Title
-import com.nextflix.tv.core.model.toPlayRequest
 import com.nextflix.tv.core.nav.Navigator
 import com.nextflix.tv.core.nav.Route
 import com.nextflix.tv.core.ui.components.BackdropCard
@@ -149,7 +148,6 @@ internal fun RowsScreen(
     val scope = rememberCoroutineScope()
 
     val openTitle = remember(nav) { { t: Title, autoplay: Boolean -> nav.push(Route.Detail(t.type, t.id, autoplay)) } }
-    val playProgress = remember(nav) { { p: StreamProgress -> nav.push(Route.Player(p.toPlayRequest())) } }
 
     val firstCard = shown.firstNotNullOfOrNull { it.firstCardKey }
     val loading = shown.any { it.items == null }
@@ -239,8 +237,7 @@ internal fun RowsScreen(
                             val upcoming = remember(p.nextAirDate, bs) { upcomingLabel(p, bs, language) }
                             ContinueCard(
                                 p,
-                                // Not out yet: the title page instead of the player
-                                onClick = { if (p.isUpcoming) nav.push(Route.Detail(p.mediaType, p.tmdbId)) else playProgress(p) },
+                                onClick = { nav.push(Route.Detail(p.mediaType, p.tmdbId)) },
                                 modifier = m,
                                 onFocused = { hero.show(heroOf(p, s, language, upcoming)) },
                                 upcoming = upcoming,

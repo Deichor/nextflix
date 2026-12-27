@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Play } from 'lucide-react';
-import { useNavigate } from '@/shared/navigation/useNavigate';
+import { ChevronDown, Play, X } from 'lucide-react';
 import { localGenres, matchPercent, NfTitle } from '@/features/catalog/titles';
+import { openTitle } from '@/features/catalog/titleModal';
 import RatingButtons from '@/features/favorites/components/RatingButtons';
 import type { RatableTitle } from '@/features/favorites/store';
 import { useT } from '@/shared/i18n';
@@ -48,6 +48,8 @@ export interface PreviewInfo {
   year?: number;
   isTv: boolean;
   genres: string[];
+  /** Replaces the genres, e.g. the episode being watched */
+  line?: string;
   progress?: number;
   /** Shows the Favorite and rating buttons for this title */
   rateItem?: RatableTitle;
@@ -64,6 +66,8 @@ interface HoverPreviewProps {
   variant?: CardVariant;
   onPlay: () => void;
   onOpen: () => void;
+  /** Shows a "Remove from row" button */
+  onRemove?: () => void;
 }
 
 // Mouse-only hover intent: opens the preview after OPEN_DELAY_MS. Hovering never warms a
@@ -157,7 +161,7 @@ const circleBtn =
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-white/50 bg-[#2a2a2a]/60 text-white transition-colors hover:border-white hover:bg-white/10';
 
 // Enlarged card floating above the rows (portaled, so row overflow never clips it)
-export function HoverPreview({ state, info, variant = 'backdrop', onPlay, onOpen }: HoverPreviewProps) {
+export function HoverPreview({ state, info, variant = 'backdrop', onPlay, onOpen, onRemove }: HoverPreviewProps) {
   const t = useT();
   const badges = useSourceQuality(info.playable ? info.source : null);
   // Not out yet (or only in theaters): no Play, the date instead of the match
@@ -266,6 +270,11 @@ export function HoverPreview({ state, info, variant = 'backdrop', onPlay, onOpen
             </button>
           )}
           {!!info.rateItem && <RatingButtons item={info.rateItem} size="sm" />}
+          {!!onRemove && (
+            <button onClick={act(onRemove)} className={circleBtn} aria-label={t('home.removeFromRow')} title={t('home.removeFromRow')}>
+              <X className="h-4 w-4" />
+            </button>
+          )}
           <button onClick={act(onOpen)} className={`ml-auto ${circleBtn}`} aria-label={t('detail.moreInfo')} title={t('detail.moreInfo')}>
             <ChevronDown className="h-4 w-4" />
           </button>
@@ -288,7 +297,9 @@ export function HoverPreview({ state, info, variant = 'backdrop', onPlay, onOpen
             <InstantChip variant="label" className="text-[11px]" item={src?.tmdb_id ? { type: src.type, tmdb_id: src.tmdb_id, title: src.title, year: src.year } : null} />
           )}
         </div>
-        {info.genres.length > 0 && (
+        {info.line ? (
+          <p className="mt-1.5 truncate text-xs text-white/85">{info.line}</p>
+        ) : info.genres.length > 0 && (
           <p className="mt-1.5 truncate text-xs text-white/85">
             {info.genres.map((g, i) => (
               <React.Fragment key={g}>
@@ -309,7 +320,7 @@ export function HoverPreview({ state, info, variant = 'backdrop', onPlay, onOpen
 interface TitleCardProps {
   item: NfTitle;
   variant?: CardVariant;
-  /** Overrides the default Play action (TMDB titles open the detail page with ?play=1) */
+  /** Overrides the default Play action (the title modal opens and starts playing) */
   onPlay?: (item: NfTitle) => void;
   /** 0-100 red progress bar at the bottom of the image */
   progress?: number;
@@ -325,17 +336,16 @@ const DEFAULT_SIZES: Record<CardVariant, string> = {
 
 // Netflix-style card: plain image in the row, a floating preview (Play, Favorite, Rate, More Info) on hover
 export default function TitleCard({ item, variant = 'poster', onPlay, progress = 0, className = '', sizes }: TitleCardProps) {
-  const navigate = useNavigate();
   const t = useT();
   const [imgFailed, setImgFailed] = useState(false);
   const img = variant === 'poster' ? item.poster || item.backdrop : item.backdrop || item.poster;
 
   const { anchorRef, anchorProps, preview } = useHoverPreview();
 
-  const open = () => navigate.push(item.href);
+  const open = () => openTitle(item);
   const play = () => {
     if (onPlay) onPlay(item);
-    else navigate.push(item.playHref || item.href);
+    else openTitle(item, { play: true });
   };
 
   return (

@@ -207,19 +207,21 @@ func (s *Service) discoverMovies(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"results": movies, "total_results": len(movies), "filters": params})
 }
 
-// GET /api/tmdb/movie/:id/images
-func (s *Service) movieImages(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movie ID"})
-		return
+// GET /api/tmdb/movie/:id/images, /api/tmdb/tv/:id/images
+func (s *Service) images(get func(*tmdb.Client, int) (*tmdb.Images, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, err := strconv.Atoi(c.Param("id"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid title ID"})
+			return
+		}
+		images, err := get(s.client(c), id)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "Failed to get images", err)
+			return
+		}
+		c.JSON(http.StatusOK, images)
 	}
-	images, err := s.client(c).GetMovieImages(id)
-	if err != nil {
-		fail(c, http.StatusInternalServerError, "Failed to get movie images", err)
-		return
-	}
-	c.JSON(http.StatusOK, images)
 }
 
 // GET /api/tmdb/:id/related?type=movie|tv&limit= – the "More Like This" list of /api/catalog/:type/:id/similar

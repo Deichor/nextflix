@@ -5,13 +5,13 @@ import { Info, Play, Shuffle, X } from 'lucide-react';
 import { useLocale, useT } from '@/shared/i18n';
 import { tmdbImage } from '@/shared/lib/image';
 import TmdbImage from '@/shared/ui/TmdbImage';
-import { useNavigate } from '@/shared/navigation/useNavigate';
-import { localGenres, matchPercent, tmdbDetailHref } from '@/features/catalog/titles';
+import { openTitle } from '@/features/catalog/titleModal';
+import { localGenres, matchPercent } from '@/features/catalog/titles';
 import { fetchSurprise, reasonText, type SurprisePick } from '@/features/surprise/api';
 
 interface SurpriseModalProps {
   onClose: () => void;
-  /** Plays in place (home page); otherwise Play opens the detail page with ?play=1 */
+  /** Plays in place (home page); otherwise Play opens the title modal and starts there */
   onPlay?: (pick: SurprisePick) => void;
 }
 
@@ -19,7 +19,6 @@ interface SurpriseModalProps {
 export default function SurpriseModal({ onClose, onPlay }: SurpriseModalProps) {
   const t = useT();
   const locale = useLocale();
-  const navigate = useNavigate();
   const [pick, setPick] = useState<SurprisePick | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -74,12 +73,12 @@ export default function SurpriseModal({ onClose, onPlay }: SurpriseModalProps) {
     if (!pick) return;
     onClose();
     if (onPlay) onPlay(pick);
-    else navigate.push(tmdbDetailHref(pick.id, pick.mediaType, true));
+    else openTitle(pick, { play: true });
   };
   const details = () => {
     if (!pick) return;
     onClose();
-    navigate.push(tmdbDetailHref(pick.id, pick.mediaType));
+    openTitle(pick);
   };
 
   const year = pick?.date ? parseInt(pick.date.slice(0, 4), 10) : undefined;

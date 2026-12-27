@@ -9,7 +9,7 @@ import { useT } from '@/shared/i18n';
 import NetflixPage, { EmptyState } from '@/features/shell/PageShell';
 import BrowseHeader, { NfSelect } from '@/features/catalog/components/BrowseHeader';
 import TitleGrid from '@/features/catalog/components/TitleGrid';
-import { NfTitle, fromTmdb, getJson, tmdbDetailHref } from '@/features/catalog/titles';
+import { NfTitle, fromTmdb, getJson } from '@/features/catalog/titles';
 import { tmdbImage } from '@/shared/lib/image';
 import { Rating, useRatings } from '@/features/favorites/store';
 
@@ -38,8 +38,6 @@ function toTitle(r: Rating, details?: NfTitle | null): NfTitle {
     rating: details?.rating,
     genreIds: details?.genreIds,
     genreNames: details?.genreNames,
-    href: tmdbDetailHref(r.tmdb_id, r.media_type),
-    playHref: tmdbDetailHref(r.tmdb_id, r.media_type, true),
   };
 }
 

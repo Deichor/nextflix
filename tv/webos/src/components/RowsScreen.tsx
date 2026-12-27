@@ -6,8 +6,6 @@ import { useI18n } from '../lib/i18n';
 import type { Title } from '../lib/catalog';
 import type { StreamProgress } from '../lib/stream';
 import { useEntry, useFocusRestore, useRouter, type Tab } from '../nav/router';
-import { usePlayer } from '../nav/player';
-import { isUpcoming, progressToRequest } from '../lib/stream';
 import SideNav from './SideNav';
 import Row, { RowPlaceholder, heroOfTitle, type RowDef } from './Row';
 import { setHero, useHero, type HeroItem } from './heroStore';
@@ -26,8 +24,6 @@ interface RowsScreenProps {
   ready: boolean;
   /** Shows "Surprise me" under the last row (home) */
   surprise?: boolean;
-  /** Called after a Continue Watching item was played */
-  onPlayed?: () => void;
 }
 
 let layerSeq = 0;
@@ -120,13 +116,12 @@ const Hero = memo(function Hero({ featured, kicker, inRows, onOpen, onButtonsFoc
 });
 
 // Home, Movies and TV Shows: a hero with the focused title on top, rows of cards below
-export default function RowsScreen({ tab, featured, kicker, rows, ready, surprise, onPlayed }: RowsScreenProps) {
+export default function RowsScreen({ tab, featured, kicker, rows, ready, surprise }: RowsScreenProps) {
   const router = useRouter();
-  const player = usePlayer();
   const [inRows, setInRows] = useState(false);
   // Callbacks stay the same across renders, so the memoized rows do not re-render
-  const latest = useRef({ router, player, onPlayed });
-  latest.current = { router, player, onPlayed };
+  const latest = useRef({ router });
+  latest.current = { router };
 
   useEffect(() => () => setHero(null, true), []);
 
@@ -142,10 +137,7 @@ export default function RowsScreen({ tab, featured, kicker, rows, ready, surpris
     latest.current.router.push({ name: 'detail', id: item.id, type: item.type, autoplay });
   }, []);
   const selectProgress = useCallback((p: StreamProgress) => {
-    const { router: r, player: pl, onPlayed: done } = latest.current;
-    // Not out yet: the show's page instead of playback
-    if (isUpcoming(p)) r.push({ name: 'detail', id: p.tmdb_id, type: p.media_type });
-    else pl.open(progressToRequest(p), done);
+    latest.current.router.push({ name: 'detail', id: p.tmdb_id, type: p.media_type });
   }, []);
   const toHero = useCallback(() => setInRows(false), []);
 

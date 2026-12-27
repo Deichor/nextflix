@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { ChevronLeft, ChevronRight, Info, Play, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import TorrentStreamPlayer from '@/features/watch/components/LazyTorrentStreamPlayer';
-import { tmdbDetailHref } from '@/features/catalog/titles';
+import { HoverPreview, useHoverPreview } from '@/features/catalog/components/TitleCard';
+import { openTitle } from '@/features/catalog/titleModal';
+import { formatRemaining } from '@/features/watch/components/WatchButton';
 import { useActiveProfile } from '@/shared/lib/profile';
 import { useFormat, useLocale, useT } from '@/shared/i18n';
 import InstantChip from '@/shared/ui/InstantChip';
@@ -25,14 +26,10 @@ interface ContinueWatchingRowProps {
 }
 
 // Netflix-style "Continue Watching" row for the active profile.
-// Clicking a card resumes it directly in the torrent player; a card whose next episode is not out
-// yet shows its air date and opens the title page instead.
+// Clicking a card opens the title; Play in its hover preview resumes it directly.
 export default function ContinueWatchingRow({ title, className = '' }: ContinueWatchingRowProps) {
   const profile = useActiveProfile();
   const t = useT();
-  const locale = useLocale();
-  const fmt = useFormat();
-  const router = useRouter();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [request, setRequest] = useState<PlayRequest | null>(null);
   const [canLeft, setCanLeft] = useState(false);
@@ -110,75 +107,96 @@ export default function ContinueWatchingRow({ title, className = '' }: ContinueW
             onScroll={updateArrows}
             className="flex gap-2 overflow-x-auto overflow-y-visible px-4 md:px-12 py-3 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {items.map(p => {
-              const pct = progressPercent(p);
-              const ep = p.media_type === 'tv' ? episodeLabel(p.season, p.episode, locale) : '';
-              const img = p.backdrop_path || p.poster_path;
-              const upcoming = p.next_air_date
-                ? t('home.newEpisodeOn', { when: airDay(p.next_air_date, fmt.date) })
-                : '';
-              return (
-                <div
-                  key={`${p.media_type}-${p.tmdb_id}`}
-                  className="group/card relative shrink-0 w-[220px] sm:w-[260px] md:w-[300px] transition-transform duration-300 hover:scale-[1.08] hover:z-10"
-                >
-                  <button
-                    onClick={() => (upcoming ? router.push(tmdbDetailHref(p.tmdb_id, 'tv')) : setRequest(progressToRequest(p)))}
-                    className="block w-full text-left"
-                    title={upcoming ? `${p.title}: ${upcoming}` : `${t('player.resume')}: ${p.title}${ep ? ` ${ep}` : ''}`}
-                  >
-                    <div className="relative aspect-video rounded overflow-hidden bg-[#2f2f2f]">
-                      {img ? (
-                        <RetryImage src={`/tmdb-img/t/p/w780${img}`} alt={p.title} className="w-full h-full object-cover" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[#b3b3b3] text-sm px-3 text-center">{p.title}</div>
-                      )}
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-hover/card:bg-black/40 transition-colors">
-                        <span className="w-12 h-12 rounded-full border-2 border-white bg-black/50 flex items-center justify-center opacity-0 group-hover/card:opacity-100 transition-opacity">
-                          {upcoming ? <Info className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white fill-current translate-x-0.5" />}
-                        </span>
-                      </div>
-                      {upcoming ? (
-                        <span className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/90 to-transparent px-2.5 pt-6 pb-1.5 text-white text-xs md:text-sm font-semibold">
-                          {upcoming}
-                        </span>
-                      ) : (
-                        <>
-                          <InstantChip
-                            corner="left"
-                            item={{ type: p.media_type, tmdb_id: p.tmdb_id, title: p.title, season: p.season || undefined, episode: p.episode || undefined }}
-                          />
-                          <div className="absolute bottom-0 inset-x-0 h-[3px] bg-[#5a5a5a]/80">
-                            <div className="h-full bg-[#E50914]" style={{ width: `${pct}%` }} />
-                          </div>
-                        </>
-                      )}
-                    </div>
-                    <div className="pt-2 pr-6">
-                      <p className="text-white text-sm font-semibold truncate">{p.title}</p>
-                      {!!ep && (
-                        <p className="text-[#b3b3b3] text-xs truncate">
-                          {ep}{p.episode_title ? ` · ${p.episode_title}` : ''}
-                        </p>
-                      )}
-                    </div>
-                  </button>
-                  <button
-                    onClick={() => remove(p)}
-                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 border border-white/40 hover:border-white flex items-center justify-center opacity-0 group-hover/card:opacity-100 focus:opacity-100 transition-opacity"
-                    title={t('home.removeFromRow')}
-                    aria-label={`${t('home.removeFromRow')}: ${p.title}`}
-                  >
-                    <X className="w-4 h-4 text-white" />
-                  </button>
-                </div>
-              );
-            })}
+            {items.map(p => (
+              <ContinueCard
+                key={`${p.media_type}-${p.tmdb_id}`}
+                p={p}
+                onPlay={() => setRequest(progressToRequest(p))}
+                onRemove={() => remove(p)}
+              />
+            ))}
           </div>
         </div>
       </section>
       {player}
     </>
+  );
+}
+
+function ContinueCard({ p, onPlay, onRemove }: { p: StreamProgress; onPlay: () => void; onRemove: () => void }) {
+  const t = useT();
+  const locale = useLocale();
+  const fmt = useFormat();
+  const { anchorRef, anchorProps, preview } = useHoverPreview();
+
+  const pct = progressPercent(p);
+  const ep = p.media_type === 'tv' ? episodeLabel(p.season, p.episode, locale) : '';
+  const line = [ep, p.episode_title].filter(Boolean).join(' · ');
+  const img = p.backdrop_path || p.poster_path;
+  const upcoming = p.next_air_date ? t('home.newEpisodeOn', { when: airDay(p.next_air_date, fmt.date) }) : '';
+  const open = () => openTitle({ id: p.tmdb_id, mediaType: p.media_type, title: p.title, backdropPath: p.backdrop_path || undefined });
+
+  return (
+    <div className="group/card relative w-[220px] shrink-0 sm:w-[260px] md:w-[300px]">
+      <button onClick={open} className="block w-full text-left">
+        <div ref={anchorRef} {...anchorProps} className="relative aspect-video overflow-hidden rounded bg-[#2f2f2f]">
+          {img ? (
+            <RetryImage src={`/tmdb-img/t/p/w780${img}`} alt={p.title} className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center px-3 text-center text-sm text-[#b3b3b3]">{p.title}</div>
+          )}
+          {upcoming ? (
+            <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2.5 pb-1.5 pt-6 text-xs font-semibold text-white md:text-sm">
+              {upcoming}
+            </span>
+          ) : (
+            <>
+              <InstantChip
+                corner="left"
+                item={{ type: p.media_type, tmdb_id: p.tmdb_id, title: p.title, season: p.season || undefined, episode: p.episode || undefined }}
+              />
+              <div className="absolute inset-x-0 bottom-0 h-[3px] bg-[#5a5a5a]/80">
+                <div className="h-full bg-[#E50914]" style={{ width: `${pct}%` }} />
+              </div>
+            </>
+          )}
+        </div>
+        <div className="pr-6 pt-2">
+          <p className="truncate text-sm font-semibold text-white">{p.title}</p>
+          {!!line && <p className="truncate text-xs text-[#b3b3b3]">{line}</p>}
+        </div>
+      </button>
+      {/* Mouse users get it in the preview */}
+      <button
+        onClick={onRemove}
+        className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/70 opacity-0 transition-opacity focus-visible:opacity-100 pointer-fine:pointer-events-none pointer-coarse:opacity-100"
+        aria-label={`${t('home.removeFromRow')}: ${p.title}`}
+      >
+        <X className="h-4 w-4 text-white" />
+      </button>
+
+      {!!preview && (
+        <HoverPreview
+          state={preview}
+          info={{
+            title: p.title,
+            image: img ? `/tmdb-img/t/p/w780${img}` : undefined,
+            note: upcoming || (p.duration > 0 ? formatRemaining(p.position, p.duration, locale) : undefined),
+            isTv: false,
+            genres: [],
+            line,
+            progress: upcoming ? 0 : pct,
+            rateItem: { id: p.tmdb_id, mediaType: p.media_type, title: p.title, posterPath: p.poster_path || undefined, backdropPath: p.backdrop_path || undefined },
+            playable: !upcoming,
+            resume: true,
+            source: { type: p.media_type, title: p.title, tmdb_id: p.tmdb_id, season: p.season || undefined, episode: p.episode || undefined },
+          }}
+          onPlay={onPlay}
+          onOpen={open}
+          onRemove={onRemove}
+        />
+      )}
+    </div>
   );
 }
 

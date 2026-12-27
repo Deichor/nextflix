@@ -8,6 +8,7 @@ import com.nextflix.tv.core.model.AvailabilityStatus
 import com.nextflix.tv.core.model.Details
 import com.nextflix.tv.core.model.EpisodeInfo
 import com.nextflix.tv.core.model.MediaType
+import com.nextflix.tv.core.model.SeasonInfo
 import com.nextflix.tv.core.model.StreamProgress
 import com.nextflix.tv.core.model.find
 import com.nextflix.tv.core.model.nextEpisodeOf
@@ -113,6 +114,57 @@ internal fun unavailableText(a: Availability?, s: CoreStrings, language: AppLang
         if (digital != null) s.inTheatersUntil(Formats.date(language, digital)) else s.inTheaters
     }
     else -> null
+}
+
+/** What the main page tells about. */
+internal data class About(val headline: String, val overview: String)
+
+/**
+ * The name and synopsis of the episode Play starts once a show was started, else the title's own synopsis; null
+ * while that is not known yet. [episodes]: the loaded episodes of the plan's season.
+ */
+internal fun aboutOf(d: Details, plan: PlayPlan?, entries: List<StreamProgress>?, episodes: List<EpisodeInfo>?): About? {
+    if (plan == null || entries == null) return null
+    val title = About("", d.overview)
+    val ep = plan.ep
+    if (d.type != MediaType.Tv || entries.isEmpty() || ep == null) return title
+    if (episodes == null) return if (d.seasons.any { it.seasonNumber == ep.season }) null else title
+    val found = episodes.firstOrNull { it.episodeNumber == ep.episode } ?: return title
+    return About(if (found.hasRealName) found.name else "", found.overview.ifEmpty { d.overview })
+}
+
+/** Every episode of the season is finished. */
+internal fun seasonFinished(season: SeasonInfo, entries: List<StreamProgress>): Boolean =
+    season.episodeCount > 0 && entries.count { it.season == season.seasonNumber && it.isFinished } >= season.episodeCount
+
+/** How far one episode was watched. [minutesLeft]: only when partly watched; [last]: the newest saved entry. */
+internal data class WatchMarks(
+    val fraction: Float = 0f,
+    val finished: Boolean = false,
+    val last: Boolean = false,
+    val minutesLeft: Int? = null,
+)
+
+/** [entries]: every progress entry of the title, newest first. */
+internal fun watchMarks(ep: EpisodeInfo, entries: List<StreamProgress>): WatchMarks {
+    val p = entries.find(ep.seasonNumber, ep.episodeNumber) ?: return WatchMarks()
+    val partly = !p.isFinished && p.position > 0 && p.duration > 0
+    return WatchMarks(p.fraction, p.isFinished, last = p === entries.first(), minutesLeft = if (partly) minutesLeft(p) else null)
+}
+
+/** Index of the episode a season's list opens on: the one Play starts, else the first. */
+internal fun startIndex(plan: PlayPlan?, episodes: List<EpisodeInfo>): Int {
+    val ep = plan?.ep ?: return 0
+    return episodes.indexOfFirst { it.seasonNumber == ep.season && it.episodeNumber == ep.episode }.coerceAtLeast(0)
+}
+
+/**
+ * First visible item and its scroll offset (px) that show item [index] of a list [pad] above its bottom edge, where
+ * moving down to it would leave it. [step]: item size and gap, [top]: the padding before the first item.
+ */
+internal fun listStart(index: Int, item: Int, step: Int, top: Int, pad: Int, viewport: Int): Pair<Int, Int> {
+    val scroll = (top + index * step + item + pad - viewport).coerceAtLeast(0)
+    return scroll / step to scroll % step
 }
 
 /** Minutes left of a resume entry, at least 1. */

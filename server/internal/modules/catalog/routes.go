@@ -25,7 +25,8 @@ func Register(api *gin.RouterGroup, s *Service) {
 	api.GET("/tmdb/movie/upcoming", pagedList(s, (*tmdb.Client).GetUpcomingMoviesList, "Failed to get upcoming movies"))
 	api.GET("/tmdb/movie/popular", pagedList(s, (*tmdb.Client).GetPopularMovies, "Failed to get popular movies"))
 	api.GET("/tmdb/discover/movie", s.discoverMovies)
-	api.GET("/tmdb/movie/:id/images", s.movieImages)
+	api.GET("/tmdb/movie/:id/images", s.images((*tmdb.Client).GetMovieImages))
+	api.GET("/tmdb/tv/:id/images", s.images((*tmdb.Client).GetTVImages))
 
 	api.GET("/tmdb/:id/related", s.related)
 	api.GET("/tmdb/movie/:id/similar", relatedList(s, (*tmdb.Client).GetSimilarMovies, "Invalid movie ID", "Failed to get similar movies"))

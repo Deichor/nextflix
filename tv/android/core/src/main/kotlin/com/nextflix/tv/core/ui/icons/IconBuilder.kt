@@ -1,27 +1,30 @@
 package com.nextflix.tv.core.ui.icons
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 
 /** A 24x24 line icon from SVG path data (stroke 2, round caps and joins, no fill). */
 internal fun lucide(name: String, vararg paths: String, filled: Boolean = false): ImageVector =
@@ -73,18 +76,27 @@ private val outlinePath: Path by lazy { PathParser().parsePathString(OUTLINE).to
  */
 @Composable
 fun DoubleThumbsUp(color: Color, modifier: Modifier = Modifier, filled: Boolean = false) {
-    Canvas(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-        val unit = size.minDimension / 24f
-        scale(unit, unit, pivot = Offset.Zero) {
-            thumb(color, filled, dx = 0f, dy = 0f)
-            translate(4.8f, 4.8f) {
-                scale(0.8f, 0.8f, pivot = Offset.Zero) {
-                    drawPath(outlinePath, Color.Black, style = Fill, blendMode = BlendMode.Clear)
-                    drawPath(outlinePath, Color.Black, style = Stroke(width = 5.5f, join = StrokeJoin.Round), blendMode = BlendMode.Clear)
-                }
+    // Drawn into a bitmap: an offscreen layer has jagged edges at this size
+    Spacer(
+        modifier.drawWithCache {
+            val image = ImageBitmap(ceil(size.width).toInt().coerceAtLeast(1), ceil(size.height).toInt().coerceAtLeast(1))
+            CanvasDrawScope().draw(this, layoutDirection, Canvas(image), size) { doubleThumb(color, filled) }
+            onDrawBehind { drawImage(image) }
+        },
+    )
+}
+
+private fun DrawScope.doubleThumb(color: Color, filled: Boolean) {
+    val unit = size.minDimension / 24f
+    scale(unit, unit, pivot = Offset.Zero) {
+        thumb(color, filled, dx = 0f, dy = 0f)
+        translate(4.8f, 4.8f) {
+            scale(0.8f, 0.8f, pivot = Offset.Zero) {
+                drawPath(outlinePath, Color.Black, style = Fill, blendMode = BlendMode.Clear)
+                drawPath(outlinePath, Color.Black, style = Stroke(width = 5.5f, join = StrokeJoin.Round), blendMode = BlendMode.Clear)
             }
-            thumb(color, filled, dx = 4.8f, dy = 4.8f)
         }
+        thumb(color, filled, dx = 4.8f, dy = 4.8f)
     }
 }
 
