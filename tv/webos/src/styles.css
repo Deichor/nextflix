@@ -669,14 +669,13 @@ p {
   pointer-events: none;
 }
 
-.card:focus,
-.episode-card:focus .episode-still {
+.card:focus {
   transform: scale(1.08);
   z-index: 2;
 }
 
 .card:focus::after,
-.episode-card:focus .episode-still::after,
+.episode-row:focus .episode-still::after,
 .card-rank:focus .card-poster::after {
   opacity: 1;
 }
@@ -1273,60 +1272,46 @@ p {
 
 /* ---- Detail ---- */
 
-.detail-bg {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-}
-
-.detail-bg-img {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 80%;
-  height: 80%;
-  object-fit: cover;
-}
-
+.detail-bg,
+.detail-bg-img,
 .detail-shade {
   position: absolute;
   top: 0;
   left: 0;
-  right: 0;
-  bottom: 0;
-  background:
-    linear-gradient(90deg, #141414 25%, rgba(20, 20, 20, 0.8) 45%, rgba(20, 20, 20, 0.1) 75%),
-    linear-gradient(0deg, #141414 22%, rgba(20, 20, 20, 0) 55%);
+  width: 100%;
+  height: 100%;
 }
 
-.detail-scroll {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  overflow: hidden;
+.detail-bg-img {
+  object-fit: cover;
+}
+
+.detail-shade {
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.84) 36%, rgba(0, 0, 0, 0.45) 56%, rgba(0, 0, 0, 0) 78%);
+}
+
+.detail-shade.is-list {
+  background: rgba(0, 0, 0, 0.86);
 }
 
 .detail-top {
-  padding: 8rem 0 1rem var(--pad);
-  width: 70rem;
-  min-height: 58rem;
+  position: absolute;
+  top: 4.5rem;
+  left: var(--pad);
+  width: 56rem;
 }
 
 .detail-logo {
-  max-width: 44rem;
-  max-height: 14rem;
-  margin-bottom: 2rem;
+  max-width: 40rem;
+  max-height: 11rem;
+  margin-bottom: 1.8rem;
 }
 
 .detail-title {
-  font-size: 5rem;
+  font-size: 4.6rem;
   font-weight: 800;
   line-height: 1.05;
-  margin-bottom: 1.6rem;
+  margin-bottom: 1.4rem;
 }
 
 .detail-facts {
@@ -1343,29 +1328,44 @@ p {
   color: #46d369;
 }
 
-.detail-tagline {
-  margin-top: 1.4rem;
-  font-size: 1.7rem;
-  font-style: italic;
-  color: #e5e5e5;
+.detail-about {
+  min-height: 11.4rem;
+}
+
+.detail-headline {
+  padding-top: 1.6rem;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .detail-overview {
-  margin-top: 1.4rem;
+  margin-top: 1.2rem;
   font-size: 1.7rem;
   line-height: 1.5;
   color: #e5e5e5;
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
+.detail-overview.is-long {
+  -webkit-line-clamp: 4;
+}
+
+.detail-headline + .detail-overview {
+  margin-top: 0.6rem;
+}
+
 .detail-credits {
-  margin-top: 1.2rem;
+  margin-top: 1.4rem;
   font-size: 1.4rem;
   line-height: 1.6;
-  color: var(--dim);
+  color: var(--muted);
 }
 
 .detail-credits span {
@@ -1376,14 +1376,14 @@ p {
 }
 
 .detail-credits b {
-  color: var(--muted);
+  color: #ffffff;
   font-weight: 600;
 }
 
 .detail-resume {
   display: flex;
   align-items: center;
-  margin-top: 2rem;
+  margin-top: 1.4rem;
   font-size: 1.5rem;
   color: var(--muted);
 }
@@ -1405,80 +1405,271 @@ p {
 .detail-actions {
   display: flex;
   align-items: center;
-  margin-top: 2.6rem;
+  margin-top: 1.8rem;
 }
 
 .action-caption {
-  height: 2.4rem;
-  margin-top: 1.4rem;
+  margin-left: 0.6rem;
   font-size: 1.5rem;
   color: var(--muted);
 }
 
-.detail-episodes {
-  padding-top: 2rem;
+/* The icons line up with the text above; the focused item's box reaches out to the left */
+.detail-menu {
+  width: 34rem;
+  margin: 1.4rem 0 0 -1.4rem;
 }
 
-.season-tabs {
-  overflow: hidden;
-  padding: 0.8rem 0 0.4rem;
-}
-
-.season-track {
+.menu-item {
   display: flex;
-  padding-left: var(--pad);
-  padding-right: 20rem;
+  align-items: center;
+  width: 100%;
+  height: 4.4rem;
+  padding: 0 1.4rem;
+  border-radius: 0.4rem;
+  font-size: 1.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #d2d2d2;
 }
 
-.episode-card {
-  flex-shrink: 0;
+.menu-item .btn-icon {
+  margin-right: 1.4rem;
+}
+
+.menu-item:focus {
+  background: #ffffff;
+  color: #000000;
+}
+
+.detail-note {
+  margin-top: 0.8rem;
+  font-size: 1.5rem;
+  color: var(--muted);
+}
+
+/* Seasons on the left, the chosen one's episodes on the right */
+.detail-side {
+  position: absolute;
+  top: 4.5rem;
+  bottom: 0;
+  left: var(--pad);
+  width: 34rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-side .detail-logo {
+  max-width: 30rem;
+  max-height: 9rem;
   align-self: flex-start;
-  width: 30rem;
-  margin-right: 1.6rem;
+}
+
+.detail-side .detail-title {
+  font-size: 3.4rem;
+}
+
+.season-list {
+  flex: 1;
+  min-height: 0;
+  margin: 2.6rem 0 0 -1.4rem;
+  overflow: hidden;
+}
+
+.season-items {
+  padding-bottom: 4rem;
+}
+
+.season-item.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.season-item.is-active:focus {
+  background: #ffffff;
+  color: #000000;
+}
+
+.season-check {
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  margin-left: 1rem;
+}
+
+.season-count {
+  margin-left: auto;
+  font-size: 1.4rem;
+  opacity: 0;
+}
+
+.season-item.is-active .season-count,
+.season-item:focus .season-count {
+  opacity: 0.75;
+}
+
+.detail-pane {
+  position: absolute;
+  top: 0;
+  right: 5rem;
+  bottom: 0;
+  left: 49rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-title {
+  padding: 4.5rem 0 1rem 1rem;
+  font-size: 2.4rem;
+  font-weight: 700;
+}
+
+.episode-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.episode-items {
+  padding: 1rem 0 6rem 1rem;
+}
+
+.episode-row {
+  display: flex;
+  width: 100%;
+  margin-bottom: 2rem;
   color: var(--muted);
 }
 
 .episode-still {
   position: relative;
   display: block;
-  width: 30rem;
-  height: 16.9rem;
+  flex-shrink: 0;
+  width: 29rem;
+  height: 16.3rem;
   border-radius: 0.5rem;
   overflow: hidden;
   background: var(--card);
-  transition: transform 0.15s ease;
 }
 
-.episode-card.card-skeleton {
-  height: 16.9rem;
+.episode-tag {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2.4rem 1.2rem 1rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+.episode-row.is-watched .card-img {
+  opacity: 0.55;
+}
+
+.episode-last {
+  position: absolute;
+  top: 1rem;
+  left: 1rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: 0.3rem;
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--red);
+}
+
+.episode-check {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.8rem;
+  height: 2.8rem;
+  border-radius: 50%;
+  color: #000000;
+  background: #ffffff;
+}
+
+.episode-check svg {
+  width: 1.8rem;
+  height: 1.8rem;
+  stroke-width: 3;
+}
+
+.episode-text {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 0.6rem 0 0 2.4rem;
 }
 
 .episode-name {
   display: block;
-  margin-top: 1.2rem;
-  font-size: 1.6rem;
-  font-weight: 600;
+  font-size: 1.9rem;
+  font-weight: 700;
   color: #ffffff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.episode-meta {
-  display: block;
-  margin-top: 0.3rem;
-  font-size: 1.3rem;
-  color: var(--dim);
-}
-
 .episode-overview {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  margin-top: 0.5rem;
-  font-size: 1.3rem;
-  line-height: 1.4;
+  margin-top: 0.7rem;
+  font-size: 1.5rem;
+  line-height: 1.45;
+}
+
+.episode-row:focus .episode-overview {
+  color: #e5e5e5;
+}
+
+.episode-meta {
+  display: block;
+  margin-top: 0.7rem;
+  font-size: 1.5rem;
+  color: #ffffff;
+}
+
+.detail-related {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--pad);
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-related .pane-title {
+  padding-left: 0;
+}
+
+/* Runs under the page padding, so a focused card at the edge is not cut */
+.related-list {
+  flex: 1;
+  min-height: 0;
+  margin-left: -2rem;
+  overflow: hidden;
+}
+
+.related-items {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 1.6rem 0 4rem 2rem;
+}
+
+.related-card {
+  width: 24.8rem;
+  height: 14rem;
+  margin: 0 1.6rem 1.8rem 0;
 }
 
 /* ---- Settings ---- */

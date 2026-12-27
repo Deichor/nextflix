@@ -376,10 +376,10 @@ export async function details(id: number, type: MediaType): Promise<Details> {
   };
 }
 
-/** Movie title logo in the content language, else English, else language-less ('' when none). */
-export async function movieLogo(id: number, lang: string): Promise<string> {
+/** Title logo in the content language, else English, else language-less ('' when none). */
+export async function titleLogo(id: number, type: MediaType, lang: string): Promise<string> {
   try {
-    const data = await getJson(`/api/tmdb/movie/${id}/images`);
+    const data = await getJson(`/api/tmdb/${type}/${id}/images`);
     const logos: any[] = Array.isArray(data?.logos) ? data.logos : [];
     const pick = logos.find(l => l.iso_639_1 === lang) || logos.find(l => l.iso_639_1 === 'en') || logos.find(l => !l.iso_639_1);
     return pick?.file_path || '';
