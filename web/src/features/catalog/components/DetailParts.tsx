@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useState } from 'react';
-import { Play } from 'lucide-react';
-import { useNavigate } from '@/shared/navigation/useNavigate';
+import { ChevronDown, Play } from 'lucide-react';
 import { useT } from '@/shared/i18n';
 import { matchPercent, NfTitle } from '@/features/catalog/titles';
-import RatingButtons from '@/features/favorites/components/RatingButtons';
+import { openTitle } from '@/features/catalog/titleModal';
+import { FavoriteButton } from '@/features/favorites/components/RatingButtons';
 import TmdbImage from '@/shared/ui/TmdbImage';
 
 // Round Netflix icon button (mute, official site, ...)
@@ -51,80 +51,104 @@ export function MetaLine({
   );
 }
 
-// Right-hand "Cast: ... / Genres: ..." lines
-export function InfoLine({ label, values, max = 4 }: { label: string; values: string[]; max?: number }) {
+// "Cast: ... / Genres: ..." lines
+export function InfoLine({
+  label, values, max = 4, onMore,
+}: { label: string; values: string[]; max?: number; onMore?: () => void }) {
   const t = useT();
   if (values.length === 0) return null;
-  const shown = values.slice(0, max);
   return (
-    <p className="text-sm leading-relaxed">
+    <p className="text-sm leading-5">
       <span className="text-[#777]">{label}: </span>
-      <span className="text-[#ddd]">{shown.join(', ')}{values.length > max ? `, ${t('detail.more')}` : ''}</span>
+      <span className="text-[#ddd]">{values.slice(0, max).join(', ')}</span>
+      {values.length > max && !!onMore && (
+        <span className="text-[#ddd]">
+          , <button type="button" onClick={onMore} className="italic hover:underline">{t('detail.more')}</button>
+        </span>
+      )}
     </p>
   );
 }
 
-// "More Like This" card: 16:9 image, match/year, overview, Favorite + rating
-export function MoreLikeThisCard({ item }: { item: NfTitle }) {
+// Line with a round arrow under a shortened list; toggles the rest
+export function SectionExpander({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
   const t = useT();
-  const navigate = useNavigate();
+  const label = t(expanded ? 'detail.showLess' : 'detail.showMore');
+  return (
+    <div className={`relative flex h-12 justify-center border-b-2 border-[#404040] ${expanded ? '' : '-mt-12 bg-gradient-to-t from-[#181818] to-transparent'}`}>
+      <button
+        type="button"
+        onClick={onToggle}
+        title={label}
+        aria-label={label}
+        aria-expanded={expanded}
+        className="absolute -bottom-[21px] flex h-10 w-10 items-center justify-center rounded-full border-2 border-white/50 bg-[#2a2a2a] text-white transition-colors hover:border-white"
+      >
+        <ChevronDown className={`h-6 w-6 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+    </div>
+  );
+}
+
+function MoreLikeThisCard({ item }: { item: NfTitle }) {
+  const t = useT();
   const [failed, setFailed] = useState(false);
   const match = matchPercent(item.rating);
   const img = item.backdrop || item.poster;
 
   return (
     <div
-      onClick={() => navigate.push(item.href)}
-      className="group flex cursor-pointer flex-col rounded-md bg-[#2f2f2f] transition-colors hover:bg-[#3a3a3a]"
+      role="link"
+      tabIndex={0}
+      aria-label={item.title}
+      onClick={() => openTitle(item)}
+      onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) openTitle(item); }}
+      className="group flex cursor-pointer flex-col rounded bg-[#2f2f2f]"
     >
-      <div className="relative aspect-video overflow-hidden rounded-t-md bg-[#1f1f1f]">
+      <div className="relative aspect-video overflow-hidden rounded-t bg-[#1f1f1f]">
         {img && !failed ? (
-          <TmdbImage
-            src={img}
-            kind="backdrop"
-            sizes="(min-width: 1280px) 22vw, (min-width: 768px) 30vw, 50vw"
-            alt={item.title}
-            onError={() => setFailed(true)}
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center p-3 text-center text-sm font-semibold text-[#b3b3b3]">{item.title}</div>
-        )}
-        <p className="absolute left-2 top-2 line-clamp-1 max-w-[85%] text-xs font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-          {item.title}
-        </p>
+          <TmdbImage src={img} kind="backdrop" sizes="(min-width: 640px) 260px, 50vw" alt="" onError={() => setFailed(true)} />
+        ) : null}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-3 pb-2 pt-8">
+          <p className="line-clamp-2 text-sm font-bold leading-tight text-white">{item.title}</p>
+        </div>
         <button
-          onClick={e => { e.stopPropagation(); navigate.push(item.playHref || item.href); }}
+          onClick={e => { e.stopPropagation(); openTitle(item, { play: true }); }}
           aria-label={`${t('player.play')}: ${item.title}`}
           className="absolute inset-0 m-auto flex h-11 w-11 items-center justify-center rounded-full border-2 border-white bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:hidden!"
         >
           <Play className="h-5 w-5 translate-x-px fill-current" />
         </button>
       </div>
-      <div className="flex flex-1 flex-col p-3 md:p-4">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex shrink-0 items-center gap-2 text-sm font-semibold">
-            {match !== null && <span className="truncate text-[#46d369]">{t('detail.match', { n: match })}</span>}
+      <div className="flex flex-1 flex-col p-3 sm:p-4">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 text-sm font-semibold">
+            {match !== null && <span className="text-[#46d369]">{t('detail.match', { n: match })}</span>}
             {!!item.year && <span className="text-[#bcbcbc]">{item.year}</span>}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5" onClick={e => e.stopPropagation()}>
-            <RatingButtons item={ratable(item)} size="sm" />
+          <div onClick={e => e.stopPropagation()}>
+            <FavoriteButton item={ratable(item)} size="sm" />
           </div>
         </div>
-        <p className="line-clamp-4 text-xs leading-relaxed text-[#d2d2d2] md:text-sm">{item.overview || t('detail.noDescription')}</p>
+        <p className="line-clamp-5 text-sm leading-5 text-[#d2d2d2]">{item.overview}</p>
       </div>
     </div>
   );
 }
 
-export function MoreLikeThis({ items, title }: { items: NfTitle[]; title?: string }) {
+const MORE_COLLAPSED = 9;
+
+export function MoreLikeThis({ items }: { items: NfTitle[] }) {
   const t = useT();
+  const [expanded, setExpanded] = useState(false);
   if (items.length === 0) return null;
   return (
     <section>
-      <h2 className="mb-4 text-xl font-bold text-white md:text-2xl">{title || t('detail.moreLikeThis')}</h2>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 xl:grid-cols-4">
-        {items.map(item => <MoreLikeThisCard key={item.key} item={item} />)}
+      <h2 className="mb-5 text-2xl font-semibold text-white">{t('detail.moreLikeThis')}</h2>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+        {(expanded ? items : items.slice(0, MORE_COLLAPSED)).map(item => <MoreLikeThisCard key={item.key} item={item} />)}
       </div>
+      {items.length > MORE_COLLAPSED && <SectionExpander expanded={expanded} onToggle={() => setExpanded(!expanded)} />}
     </section>
   );
 }

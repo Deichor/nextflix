@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { CalendarClock, Info, Play } from 'lucide-react';
-import { useNavigate } from '@/shared/navigation/useNavigate';
 import { fetchLogo, matchPercent, NfTitle } from '@/features/catalog/titles';
+import { openTitle } from '@/features/catalog/titleModal';
 import TmdbImage from '@/shared/ui/TmdbImage';
 import { BILLBOARD_SIZES } from '@/shared/lib/image';
 import { useT } from '@/shared/i18n';
@@ -21,7 +21,6 @@ interface BillboardProps {
 // Full-bleed billboard: backdrop, logo or big title, short overview, Play + More Info, vignette into #141414
 export default function Billboard({ item, loading, onPlay, kicker }: BillboardProps) {
   const t = useT();
-  const navigate = useNavigate();
   // Logo state belongs to the item it was fetched for, so a new item starts without one
   const [fetched, setFetched] = useState<{ item: NfTitle; url: string | null } | null>(null);
   const [failedFor, setFailedFor] = useState<NfTitle | null>(null);
@@ -93,7 +92,7 @@ export default function Billboard({ item, loading, onPlay, kicker }: BillboardPr
               </button>
             ) : (
               <button
-                onClick={() => (onPlay ? onPlay(item) : navigate.push(item.playHref || item.href))}
+                onClick={() => (onPlay ? onPlay(item) : openTitle(item, { play: true }))}
                 className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded bg-white px-5 py-2 text-sm font-bold text-black transition-colors hover:bg-white/75 sm:flex-none md:min-h-0 md:px-8 md:py-2.5 md:text-lg"
               >
                 <Play className="h-5 w-5 fill-current md:h-7 md:w-7" />
@@ -101,7 +100,7 @@ export default function Billboard({ item, loading, onPlay, kicker }: BillboardPr
               </button>
             )}
             <button
-              onClick={() => navigate.push(item.href)}
+              onClick={() => openTitle(item)}
               className="flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded bg-[rgba(109,109,110,0.7)] px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-[rgba(109,109,110,0.4)] sm:flex-none md:min-h-0 md:px-7 md:py-2.5 md:text-lg"
             >
               <Info className="h-5 w-5 md:h-7 md:w-7" />

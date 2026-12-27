@@ -7,7 +7,8 @@ import { useNavigate } from '@/shared/navigation/useNavigate';
 import NetflixPage, { EmptyState } from '@/features/shell/PageShell';
 import BrowseHeader, { NfSelect } from '@/features/catalog/components/BrowseHeader';
 import type { Notification } from '@/features/notifications/types';
-import { notificationHref } from '@/features/notifications/links';
+import { openTitle } from '@/features/catalog/titleModal';
+import { notificationTarget } from '@/features/notifications/links';
 import { notificationMessage, notificationTitle, relativeTime } from '@/features/notifications/display';
 import {
   markAllNotificationsRead,
@@ -114,8 +115,8 @@ export default function NotificationsScreen() {
 
   const open = (n: Notification, index = 0) => {
     void markNotificationRead(n.id);
-    const href = notificationHref(n, index);
-    if (href) navigate.push(href);
+    const target = notificationTarget(n, index);
+    if (target) openTitle(target);
   };
 
   return (

@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import NavigationLink from "@/shared/navigation/NavigationLink";
 import { isCurrentUrl } from "@/shared/navigation/isCurrentUrl";
 import NotificationDropdown from "@/features/notifications/components/NotificationDropdown";
+import { openTitle } from "@/features/catalog/titleModal";
 import ProfileMenu from "@/features/profiles/components/ProfileMenu";
 import BottomTabBar from "@/features/shell/BottomTabBar";
 import { useNavigate } from "@/shared/navigation/useNavigate";
@@ -160,7 +161,7 @@ const Navbar: React.FC<NavbarProps> = ({ onSearch }) => {
   };
 
   const pickSuggestion = (s: TMDBSearchResult) => {
-    navigate.push(`/tmdb-movie/${s.id}?type=${s.media_type}`);
+    openTitle({ id: s.id, mediaType: s.media_type, title: s.title });
     closeSearch();
   };
 
@@ -195,7 +196,7 @@ const Navbar: React.FC<NavbarProps> = ({ onSearch }) => {
   return (
     <>
     <nav
-      className={`fixed top-0 inset-x-0 z-40 pt-[env(safe-area-inset-top)] transition-colors duration-500 ${
+      className={`fixed top-0 left-0 right-(--nf-scroll-gap,0px) z-40 pt-[env(safe-area-inset-top)] transition-colors duration-500 ${
         isScrolled ? "bg-[#141414] shadow-[0_2px_10px_rgba(0,0,0,0.4)]" : "bg-gradient-to-b from-black/80 via-black/40 to-transparent"
       }`}
     >

@@ -69,10 +69,6 @@ export function yearOf(t: TitleItem): number | undefined {
   return Number.isFinite(y) && y > 0 ? y : undefined;
 }
 
-export function detailHref(t: { id: number; media_type: TitleType }): string {
-  return `/tmdb-movie/${t.id}?type=${t.media_type}`;
-}
-
 export function matchPercent(t: TitleItem): number {
   return Math.round(Math.min(10, Math.max(0, t.vote_average)) * 10);
 }

@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import TorrentStreamPlayer from '@/features/watch/components/LazyTorrentStreamPlayer';
-import { useNavigate } from '@/shared/navigation/useNavigate';
+import { openTitle } from '@/features/catalog/titleModal';
 import { useActiveProfile } from '@/shared/lib/profile';
 import {
   PlayRequest,
@@ -13,7 +13,7 @@ import {
   progressToRequest,
 } from '@/features/watch/api';
 import { getProgressFor, loadProgress } from '@/features/watch/progressStore';
-import { TitleItem, detailHref, yearOf } from '@/features/home/feeds';
+import { TitleItem, yearOf } from '@/features/home/feeds';
 
 interface TitleActions {
   play: (t: TitleItem) => void;
@@ -25,7 +25,6 @@ const Ctx = createContext<TitleActions | null>(null);
 // Shared Play / More Info actions for the billboard and every row (ratings live in features/favorites,
 // saved progress in features/watch/progressStore). Owns the one torrent player instance of the page.
 export function TitleActionsProvider({ children }: { children: React.ReactNode }) {
-  const { push } = useNavigate();
   const profile = useActiveProfile();
   const [request, setRequest] = useState<PlayRequest | null>(null);
   const clickRef = useRef(0);
@@ -72,7 +71,9 @@ export function TitleActionsProvider({ children }: { children: React.ReactNode }
     });
   }, [profileId]);
 
-  const openInfo = useCallback((t: TitleItem) => push(detailHref(t)), [push]);
+  const openInfo = useCallback((t: TitleItem) => openTitle({
+    id: t.id, mediaType: t.media_type, title: t.title, backdropPath: t.backdrop_path || undefined,
+  }), []);
 
   const closePlayer = useCallback(() => {
     clickRef.current++;

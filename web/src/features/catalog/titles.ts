@@ -23,9 +23,6 @@ export interface NfTitle {
   rating?: number;
   genreIds?: number[];
   genreNames?: string[];
-  href: string;
-  /** Opens playback directly via the detail page's ?play=1 */
-  playHref?: string;
 }
 
 export interface NfGenre {
@@ -99,10 +96,6 @@ function rawTmdbPath(path: string | null | undefined): string | undefined {
   return path.startsWith('/') ? path : undefined;
 }
 
-export function tmdbDetailHref(id: number, type: NfMediaType, play = false): string {
-  return `/tmdb-movie/${id}?type=${type}${play ? '&play=1' : ''}`;
-}
-
 /** Normalizes TMDB list / search / discover items (movie or tv). */
 export function fromTmdb(item: any, fallbackType: NfMediaType = 'movie'): NfTitle | null {
   if (!item || !item.id) return null;
@@ -135,8 +128,6 @@ export function fromTmdb(item: any, fallbackType: NfMediaType = 'movie'): NfTitl
     rating: typeof item.vote_average === 'number' ? item.vote_average : undefined,
     genreIds,
     genreNames: genreIds.map(genreName).filter((x): x is string => !!x),
-    href: tmdbDetailHref(item.id, mediaType),
-    playHref: tmdbDetailHref(item.id, mediaType, true),
   };
 }
 
@@ -249,9 +240,7 @@ export async function fetchRelated(id: number, type: NfMediaType, limit = 12): P
 
 /** Logo for a TMDB title in the content language (else English, language-less, first), proxied. */
 export async function fetchLogo(id: number, type: NfMediaType): Promise<string | null> {
-  // The backend only exposes images for movies
-  if (type !== 'movie') return null;
-  const d = await getJson<any>(`/api/tmdb/movie/${id}/images`);
+  const d = await getJson<any>(`/api/tmdb/${type}/${id}/images`);
   const logos: any[] = d?.logos || [];
   const best = pickLogo(logos, contentLang()) || logos[0];
   return best?.file_path ? imageUrl(best.file_path, 'w500') || null : null;

@@ -15,6 +15,7 @@ import {
   localGenre,
   uniqueTitles,
 } from '@/features/catalog/titles';
+import { TITLE_PARAM } from '@/features/catalog/titleModal';
 import SurpriseButton from '@/features/surprise/SurpriseButton';
 import {
   GENRE_CHIPS,
@@ -114,9 +115,12 @@ function SearchContent() {
   useEffect(() => {
     const params = new URLSearchParams(filtersQuery(filters));
     if (q) params.set('q', q);
-    const s = params.toString();
     const timer = setTimeout(() => {
       syncedQuery.current = q;
+      // A title open over the page stays open
+      const title = new URLSearchParams(window.location.search).get(TITLE_PARAM);
+      if (title) params.set(TITLE_PARAM, title);
+      const s = params.toString();
       router.replace(s ? `/search?${s}` : '/search', { scroll: false });
     }, 300);
     return () => clearTimeout(timer);
