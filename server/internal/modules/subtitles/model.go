@@ -198,7 +198,8 @@ type candidate struct {
 	MultiCD      bool
 	MovieHashHit bool
 	Pack         bool // a season pack (its names need not name the episode)
-	// AutoSync is the timing result for the playing file: 1 fits once timed, -1 does not fit
+	// AutoSync is the timing result for the playing file: 1 fits once timed, fitProven by the proof
+	// of its lines, -1 does not fit
 	AutoSync int
 }
 

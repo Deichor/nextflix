@@ -647,6 +647,7 @@ used up, listed after the other items of its language; `ai_from`: the language a
 | `original` | not timed: made for the file (torrent file, embedded track, OpenSubtitles hash match) or no file named in the id | as the track (live embedded tracks are) |
 | `pending` | not timed yet (no reference yet, or nothing fits so far, or a fit made before the file played that its played audio did not back yet): served as it is | yes while the timing runs or the file plays |
 | `live` | timed (or replaced by a fitting subtitle) from what was read and played so far; changes as more plays | yes while the file plays, then `no-store` without the marker |
+| `proven` | every line shown is placed by a proof from the file's own tracks, final | no |
 | `synced` | timed to fit the file, final | no |
 | `unchanged` | already fitted, served as it is, final | no |
 | `replaced` | did not fit: the best fitting other subtitle of its language is served, final | no |

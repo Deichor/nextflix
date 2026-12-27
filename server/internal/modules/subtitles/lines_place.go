@@ -1,0 +1,247 @@
+package subtitles
+
+import (
+	"math"
+	"slices"
+	"sort"
+
+	"nextflix/internal/platform/lineclock"
+	"nextflix/internal/platform/linewords"
+)
+
+// Placing the lines of one subtitle on the file by two independent proofs: the pattern of its line
+// starts and its words. The pattern's bars were measured on 458 titles whose own Turkish track was
+// damaged in 5 ways (no proven or carried line over 0.5 s off) and on 1,374 subtitles of other
+// titles (not one line proven).
+const (
+	linesMinPattern   = 0.20 // share of the subtitle the pattern must find to speak at all
+	linesPatternAlone = 0.97 // placed by the pattern alone: the words are not asked
+	linesMinPlaced    = 0.90 // of the lines, for the state "proven"
+	linesAgree        = 0.35 // seconds the two proofs may differ on a line
+	linesMaxConflicts = 0.05 // of the lines both speak about
+	linesCarryShift   = 0.30 // two proven lines this close in shift carry the lines between them
+	linesCarrySpan    = 120.0
+	linesCarryEdge    = 60.0 // before the first and after the last proven line
+	linesMinSpan      = 0.6  // of the file's dialogue the placed lines must span (half a film is no subtitle)
+)
+
+// lineBase is what a file's own tracks say about its lines (a usable lineFilm).
+type lineBase struct {
+	starts []float64
+	doubt  []lineclock.Span
+	end    float64 // of the file, 0 unknown
+}
+
+type linePlacing struct {
+	cues      []liveCue // placed, by start
+	total     int
+	unplaced  []int // indexes of the subtitle's cues, also those past the end
+	pastEnd   int
+	conflicts int
+	pattern   float64 // shares proven by each
+	words     float64
+	fit       syncFit // the shifts as offset segments, for the logs and other files of the same cut
+	proven    bool
+	other     bool // the words are not this file's: another episode or title
+	why       string
+}
+
+func (p linePlacing) share() float64 {
+	if p.total == 0 {
+		return 0
+	}
+	return float64(len(p.cues)) / float64(p.total)
+}
+
+// placeLines places the cues on the file. words are the file's own lines in the subtitle's language
+// (nil: not asked or none there); whole: they cover enough of the file to speak against a subtitle.
+func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole bool) linePlacing {
+	p := linePlacing{total: len(cues)}
+	if len(cues) == 0 || len(base.starts) == 0 {
+		p.why = "no lines"
+		return p
+	}
+	order := make([]int, len(cues))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return cues[order[a]].start < cues[order[b]].start })
+	starts := make([]float64, len(cues))
+	for k, i := range order {
+		starts[k] = cues[i].start
+	}
+
+	fit := lineclock.Fit(starts, base.starts)
+	p.pattern = fit.Share
+	pattern := fit.Share >= linesMinPattern
+	var by linewords.Result
+	if len(words) > 0 {
+		sub := make([]linewords.Line, len(cues))
+		for k, i := range order {
+			sub[k] = linewords.Line{Start: cues[i].start, End: cues[i].end, Text: plainText(cues[i].text)}
+		}
+		by = linewords.Place(sub, words)
+		p.words = by.Share
+		if by.Anchors == 0 && whole {
+			p.other, p.why = true, "its words are not the file's"
+			return p
+		}
+	}
+	rate := by.Rate
+	if pattern {
+		rate = fit.Rate
+	}
+	if rate == 0 {
+		p.why = "neither the pattern nor the words fit"
+		return p
+	}
+
+	doubtful := func(t float64) bool {
+		return slices.ContainsFunc(base.doubt, func(s lineclock.Span) bool { return t >= s.From && t <= s.To })
+	}
+	at := make([]float64, len(cues))
+	const (
+		open = iota
+		anchor
+		carried
+		conflict
+	)
+	state := make([]byte, len(cues))
+	both := 0
+	for k := range starts {
+		a, b := pattern && fit.Lines[k].Proven, by.Anchors > 0 && by.Lines[k].State == linewords.Proven
+		switch {
+		case a && b:
+			both++
+			if math.Abs(fit.Lines[k].At-by.Lines[k].Start) > linesAgree {
+				p.conflicts++
+				state[k] = conflict
+				continue
+			}
+			at[k] = fit.Lines[k].At
+		case a:
+			at[k] = fit.Lines[k].At
+		case b:
+			at[k] = by.Lines[k].Start
+		default:
+			continue
+		}
+		if !doubtful(at[k]) {
+			state[k] = anchor
+		}
+	}
+	if float64(p.conflicts) > linesMaxConflicts*float64(both) {
+		p.why = "the pattern and the words disagree"
+		return p
+	}
+
+	// Carry: the lines around the proven ones
+	shift := func(k int) float64 { return at[k] - starts[k]*rate }
+	put := func(from, to int, by float64, ok func(k int) bool) {
+		for k := from; k < to; k++ {
+			if state[k] == open && ok(k) {
+				at[k], state[k] = starts[k]*rate+by, carried
+			}
+		}
+	}
+	always := func(int) bool { return true }
+	last := -1
+	for k := range starts {
+		if state[k] != anchor {
+			continue
+		}
+		if last < 0 {
+			put(0, k, shift(k), func(i int) bool { return starts[k]-starts[i] <= linesCarryEdge })
+		} else if a, b := shift(last), shift(k); math.Abs(a-b) <= linesCarryShift && starts[k]-starts[last] <= linesCarrySpan {
+			put(last+1, k, (a+b)/2, always)
+		}
+		last = k
+	}
+	if last >= 0 {
+		put(last+1, len(starts), shift(last), func(i int) bool { return starts[i]-starts[last] <= linesCarryEdge })
+	}
+
+	var kept []int
+	for k, i := range order {
+		placed := state[k] == anchor || state[k] == carried
+		if placed && len(kept) > 0 {
+			// Neighbours keep their order, lines that start together stay together
+			prev := kept[len(kept)-1]
+			if starts[k] == starts[prev] || at[k] < at[prev] {
+				t := at[prev] + (starts[k]-starts[prev])*rate
+				placed = math.Abs(t-at[k]) <= linesAgree
+				at[k] = t
+			}
+		}
+		switch {
+		case placed && base.end > 0 && at[k] >= base.end:
+			p.pastEnd++
+			p.unplaced = append(p.unplaced, i)
+		case !placed || at[k] < 0 || doubtful(at[k]):
+			p.unplaced = append(p.unplaced, i)
+		default:
+			kept = append(kept, k)
+		}
+	}
+	slices.Sort(p.unplaced)
+	for n, k := range kept {
+		c := cues[order[k]]
+		length := c.end - c.start
+		length = max(length, length*rate)
+		if length <= 0 {
+			length = lineNoLength
+		}
+		end := at[k] + length
+		for _, j := range kept[n+1:] {
+			if at[j] > at[k] {
+				end = min(end, at[j])
+				break
+			}
+		}
+		p.cues = append(p.cues, liveCue{start: at[k], end: end, text: c.text})
+	}
+	p.fit = lineFit(kept, starts, at, rate)
+
+	switch {
+	case len(p.cues) == 0:
+		p.why = "neither the pattern nor the words fit"
+	case p.share() < linesMinPlaced:
+		p.why = "too few lines placed"
+	case p.cues[len(p.cues)-1].start-p.cues[0].start < linesMinSpan*(slices.Max(base.starts)-slices.Min(base.starts)):
+		p.why = "it covers too little of the file"
+	default:
+		p.proven = true
+	}
+	return p
+}
+
+const lineNoLength = 2.0 // seconds, for a cue whose own end is broken
+
+// lineFit sums the placed lines up as offsets: a new segment where the shift leaves the one before.
+func lineFit(kept []int, starts, at []float64, rate float64) syncFit {
+	f := syncFit{Scale: rate}
+	var shifts []float64
+	flush := func() {
+		if n := len(f.Segments); n > 0 {
+			f.Segments[n-1].Offset = median(shifts)
+		}
+		shifts = shifts[:0]
+	}
+	first := 0.0
+	for _, k := range kept {
+		u := starts[k] * rate
+		s := at[k] - u
+		if len(f.Segments) == 0 || math.Abs(s-first) > linesCarryShift {
+			flush()
+			from := u
+			if len(f.Segments) == 0 {
+				from = 0
+			}
+			f.Segments = append(f.Segments, syncSegment{From: from})
+			first = s
+		}
+		shifts = append(shifts, s)
+	}
+	flush()
+	return f
+}

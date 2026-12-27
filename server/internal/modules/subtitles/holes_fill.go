@@ -23,7 +23,8 @@ const (
 )
 
 // holeServed: timing states whose cues are on the file's timeline.
-var holeServed = map[string]bool{syncStateSynced: true, syncStateUnchanged: true, syncStateLive: true, syncStateReplaced: true}
+var holeServed = map[string]bool{syncStateSynced: true, syncStateUnchanged: true, syncStateLive: true, syncStateReplaced: true,
+	syncStateProven: true}
 
 // holeState is the last comparison of a subtitle served for a file.
 type holeState struct {
@@ -151,7 +152,7 @@ func (s *Service) holeReference(ctx context.Context, hash string, index int, lan
 			}
 		case wrapped && h == hash && i == index:
 			switch y.fitOf(inner, hash, index) {
-			case 1:
+			case fitProven, 1:
 				fitting = append(fitting, x)
 			case 0:
 				if s.hasFile(inner) || (download && x.Source != SourceOpenSubtitles) {
@@ -191,7 +192,7 @@ func (s *Service) holeReference(ctx context.Context, hash string, index int, lan
 			}
 			switch {
 			case a.Sync == "" || a.Sync == syncStateOriginal || a.Sync == syncStateSynced || a.Sync == syncStateUnchanged ||
-				a.Sync == syncStateLive:
+				a.Sync == syncStateLive || a.Sync == syncStateProven:
 				if a.Partial && a.Sync == "" {
 					continue // a track still being read
 				}
@@ -269,7 +270,8 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 		return a
 	}
 	st := s.settings.get()
-	aiOn := st.AITranslateEnabled && s.aiKey(st) != ""
+	// The lines of a reference timed by the speech are not put between proven ones: only counted
+	aiOn := st.AITranslateEnabled && s.aiKey(st) != "" && !a.lines
 	ref, ok := s.holeReference(ctx, hash, index, lang, aiOn, t)
 	if !ok {
 		if ref.pending && aiOn && !a.Partial {

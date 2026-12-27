@@ -1,0 +1,328 @@
+package subtitles
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"log"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"nextflix/internal/platform/lineclock"
+	"nextflix/internal/platform/linewords"
+)
+
+const (
+	linesTextShare  = 0.5  // share of an English subtitle proven on the file's own English lines to count
+	linesTextEnough = 0.8  // of the file's lines with a text: no more sources, and enough to refuse a subtitle
+	linesTextMax    = 4    // English provider subtitles downloaded for one file
+	linesTextLong   = 1000 // characters: not a line of dialogue
+)
+
+// Translator turns lines into another language, one for one (localtranslate).
+type Translator interface {
+	Translate(ctx context.Context, from, to string, lines []string) ([]string, error)
+}
+
+// lineText is an English line at the time the file's own track has it.
+type lineText struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+	Text  string  `json:"text"`
+}
+
+type lineTexts struct {
+	Version int        `json:"version"`
+	Lines   []lineText `json:"lines"`
+	Cover   float64    `json:"cover"` // share of the file's lines that have a text
+	From    []string   `json:"from"`
+}
+
+// plainText is a cue's text without tags, entities and hearing-impaired parts.
+func plainText(s string) string {
+	return html.UnescapeString(cueTag.ReplaceAllString(stripHI(s), ""))
+}
+
+// fileWords are the file's lines in Turkish, for linewords.Place; whole: they cover enough of the
+// file to speak against a subtitle. Without an English text or a translation there are none.
+type fileWords struct {
+	lines []linewords.Line
+	whole bool
+}
+
+func (y *syncer) fileWords(ctx context.Context, hash string, index int, film *lineFilm) fileWords {
+	tr := y.svc.cfg.Translator
+	if tr == nil {
+		return fileWords{}
+	}
+	fk := syncFileKey(hash, index)
+	call := y.svc.flights.start("lineswords|"+fk, func() (any, error) {
+		var out fileWords
+		err := guardTiming(func() error {
+			if _, err := tr.Translate(ctx, "en", linesLang, nil); err != nil {
+				return err // no service configured: no downloads for it
+			}
+			t := y.lineTexts(ctx, hash, index, film)
+			if len(t.Lines) == 0 {
+				return errors.New("no English text for its lines")
+			}
+			turkish, err := y.translateLines(ctx, fk, tr, t.Lines)
+			if err != nil {
+				return err
+			}
+			for i, l := range t.Lines {
+				out.lines = append(out.lines, linewords.Line{Start: l.Start, End: l.End, Text: turkish[i]})
+			}
+			out.whole = t.Cover >= linesTextEnough
+			return nil
+		})
+		if err != nil && ctx.Err() == nil {
+			log.Printf("subtitles: lines of %s:%d: no words to compare: %v", hash[:8], index, err)
+		}
+		return out, err
+	})
+	select {
+	case <-call.done:
+		w, _ := call.val.(fileWords)
+		return w
+	case <-ctx.Done():
+		return fileWords{}
+	}
+}
+
+// lineTexts gives the file's lines their English text, from sources that do not read the film and
+// do not use up a quota. It is kept on disk; one that covers too little is completed when asked again.
+func (y *syncer) lineTexts(ctx context.Context, hash string, index int, film *lineFilm) lineTexts {
+	fk := syncFileKey(hash, index)
+	var kept lineTexts
+	if b, ok := y.svc.files.read(linesKind, "text|"+fk, ".json", 0); ok {
+		if json.Unmarshal(b, &kept) == nil && kept.Version == linesVersion && kept.Cover >= linesTextEnough {
+			return kept
+		}
+	}
+	onto := film.English
+	if len(onto) == 0 {
+		onto = film.Base
+	}
+	g := &textGather{onto: lineclock.Clean(onto), at: map[int]lineText{}}
+	y.gatherTexts(ctx, hash, index, g)
+	t := lineTexts{Version: linesVersion, Lines: g.lines(), Cover: g.cover(), From: g.from}
+	if ctx.Err() != nil && t.Cover < kept.Cover || kept.Version == linesVersion && kept.Cover >= t.Cover {
+		return kept
+	}
+	if len(t.Lines) > 0 {
+		y.writeLines("text|"+fk, t)
+		log.Printf("subtitles: lines of %s:%d: English text for %.0f %% of %d lines from %s", hash[:8], index, 100*t.Cover, len(g.onto),
+			strings.Join(t.From, ", "))
+	}
+	return t
+}
+
+// textGather collects texts for the starts of the file's own English lines.
+type textGather struct {
+	onto []float64
+	at   map[int]lineText
+	from []string
+}
+
+func (g *textGather) cover() float64 {
+	if len(g.onto) == 0 {
+		return 0
+	}
+	return float64(len(g.at)) / float64(len(g.onto))
+}
+
+func (g *textGather) enough() bool { return g.cover() >= linesTextEnough }
+
+func (g *textGather) lines() []lineText {
+	out := make([]lineText, 0, len(g.at))
+	for _, l := range g.at {
+		out = append(out, l)
+	}
+	slices.SortFunc(out, func(a, b lineText) int { return int(math.Copysign(1, a.Start-b.Start)) })
+	return out
+}
+
+// add puts the proven lines of an English subtitle where no source before had one.
+func (g *textGather) add(name string, vtt []byte) {
+	cues := aiCues(vtt)
+	starts := make([]float64, len(cues))
+	for i, c := range cues {
+		starts[i] = c.start
+	}
+	f := lineclock.Fit(starts, g.onto)
+	if f.Share < linesTextShare {
+		return
+	}
+	mine := map[int]lineText{}
+	for i, m := range f.Lines {
+		if !m.Proven || len(cues[i].text) > linesTextLong {
+			continue
+		}
+		k := nearestAt(g.onto, m.At)
+		if _, taken := g.at[k]; taken || math.Abs(g.onto[k]-m.At) > linesAgree {
+			continue
+		}
+		text := plainText(cues[i].text)
+		l, ok := mine[k]
+		if ok {
+			l.Text += "\n" + text
+		} else {
+			l = lineText{Start: g.onto[k], Text: text}
+		}
+		l.End = max(l.End, l.Start+math.Max(cues[i].end-cues[i].start, 0.5)*f.Rate)
+		mine[k] = l
+	}
+	for k, l := range mine {
+		g.at[k] = l
+	}
+	if len(mine) > 0 {
+		g.from = append(g.from, name)
+	}
+}
+
+// nearestAt is the index of the value of sorted s nearest to t.
+func nearestAt(s []float64, t float64) int {
+	i, _ := slices.BinarySearch(s, t)
+	if i == len(s) || i > 0 && t-s[i-1] < s[i]-t {
+		i--
+	}
+	return i
+}
+
+// gatherTexts asks the sources one after the other until the lines have enough text: the file's own
+// English track when its text is on disk, English files of the torrent, English provider subtitles
+// (OpenSubtitles only from disk), at last the extraction of the own track where that is cheap.
+func (y *syncer) gatherTexts(ctx context.Context, hash string, index int, g *textGather) {
+	y.mu.Lock()
+	list := y.lists[syncFileKey(hash, index)]
+	y.mu.Unlock()
+	var embedded, torrent, provider []string
+	sortTexts := func(subs []Sub) {
+		for _, s := range subs {
+			if s.Language != "en" || s.Forced {
+				continue
+			}
+			inner, _, _, wrapped := unwrapSyncID(s.ID)
+			switch {
+			case s.Source == SourceAI:
+			case s.Source == SourceEmbedded:
+				if h, i, _, err := embeddedRef(refOf(s.ID)); err == nil && h == strings.ToLower(hash) && i == index {
+					embedded = append(embedded, s.ID)
+				}
+			case s.Source == SourceTorrent:
+				torrent = append(torrent, s.ID)
+			case wrapped:
+				provider = append(provider, inner)
+			default:
+				provider = append(provider, s.ID)
+			}
+		}
+	}
+	sortTexts(list)
+
+	for _, id := range embedded {
+		if !y.svc.hasFile(id) {
+			continue
+		}
+		if b, err := y.svc.File(ctx, id); err == nil {
+			g.add("its own track", b)
+		}
+	}
+	if len(torrent) > 0 && !g.enough() {
+		files, _ := torrentFiles(ctx, y.svc.cfg.TorrServerURL, hash)
+		for _, id := range torrent {
+			p := strings.Split(refOf(id), "|")
+			if g.enough() || len(p) != 3 {
+				continue
+			}
+			if n, err := strconv.Atoi(p[1]); err != nil || !torrentSubForFile(files, n, index) {
+				continue
+			}
+			if b, err := y.svc.File(ctx, id); err == nil {
+				g.add("a file of the torrent", b)
+			}
+		}
+	}
+	if len(provider) == 0 && !g.enough() {
+		// The list may hold no English: nobody asked for it
+		if t := y.titleOf(hash, index); t.TmdbID > 0 {
+			sortTexts(y.svc.list(ctx, Query{TmdbID: t.TmdbID, MediaType: t.MediaType, Season: t.Season, Episode: t.Episode,
+				Langs: []string{"en"}}, linesListWait, []string{}))
+		}
+	}
+	downloads := 0
+	for _, id := range provider {
+		if g.enough() || ctx.Err() != nil {
+			break
+		}
+		if !y.svc.hasFile(id) {
+			if source, _, _, err := decodeID(id); err != nil || source == SourceOpenSubtitles || downloads == linesTextMax {
+				continue
+			}
+			downloads++
+		}
+		if b, err := y.svc.File(ctx, id); err == nil {
+			g.add(shortSubID(id), b)
+		}
+	}
+	// A file that does not play yet is not read as a whole beside the playing one
+	pre := ctx.Value(preTimingKey{}) != nil && !y.viewing(hash, index)
+	if g.enough() || pre || len(embedded) == 0 || y.svc.hasFile(embedded[0]) || !y.waitLine(ctx, hash) ||
+		!extractionPractical(ctx, y.svc.cfg.TorrServerURL, hash, index) {
+		return
+	}
+	if b, err := y.svc.File(ctx, embedded[0]); err == nil {
+		g.add("its own track", b)
+	}
+}
+
+const linesListWait = 20 * time.Second
+
+// translateLines gives the Turkish of every line. Translations are kept on disk per file and text,
+// so only texts that are new are translated.
+func (y *syncer) translateLines(ctx context.Context, fk string, tr Translator, lines []lineText) ([]string, error) {
+	kept := struct {
+		Version int               `json:"version"`
+		Lines   map[string]string `json:"lines"`
+	}{}
+	if b, ok := y.svc.files.read(linesKind, linesLang+"|"+fk, ".json", 0); ok {
+		_ = json.Unmarshal(b, &kept)
+	}
+	if kept.Version != linesVersion || kept.Lines == nil {
+		kept.Version, kept.Lines = linesVersion, map[string]string{}
+	}
+	var fresh []string
+	asked := map[string]bool{}
+	for _, l := range lines {
+		if _, ok := kept.Lines[l.Text]; !ok && !asked[l.Text] {
+			asked[l.Text] = true
+			fresh = append(fresh, l.Text)
+		}
+	}
+	if len(fresh) > 0 {
+		start := time.Now()
+		got, err := tr.Translate(ctx, "en", linesLang, fresh)
+		if err != nil {
+			return nil, err
+		}
+		if len(got) != len(fresh) {
+			return nil, fmt.Errorf("%d translations for %d lines", len(got), len(fresh))
+		}
+		for i, s := range got {
+			kept.Lines[fresh[i]] = s
+		}
+		y.writeLines(linesLang+"|"+fk, kept)
+		log.Printf("subtitles: lines of %s: %d lines translated offline in %s", truncateString(fk, 8), len(fresh), time.Since(start).Round(100*time.Millisecond))
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = kept.Lines[l.Text]
+	}
+	return out, nil
+}

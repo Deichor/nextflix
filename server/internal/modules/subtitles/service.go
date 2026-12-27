@@ -65,6 +65,10 @@ type Config struct {
 	LineGate LineGate
 	// ReadRoom says how fast pre-timing may read beside the playing streams (nil = always, no limit)
 	ReadRoom ReadRoom
+	// Lines: Turkish subtitles are placed on the file's own line times where those can prove it
+	// (lines.go); Translator turns its English lines into Turkish for that (nil = by their pattern only)
+	Lines      bool
+	Translator Translator
 }
 
 // Service lists subtitles from the torrent itself and online providers and serves them as WebVTT.

@@ -31,6 +31,7 @@ import (
 	"nextflix/internal/platform/daylog"
 	"nextflix/internal/platform/dnsguard"
 	"nextflix/internal/platform/httpserver"
+	"nextflix/internal/platform/localtranslate"
 	"nextflix/internal/platform/netcheck"
 	"nextflix/internal/platform/tmdb"
 
@@ -176,6 +177,8 @@ func run() error {
 		NextEpisode:     catalogSvc.NextEpisode,
 		LineGate:        streamingSvc, // timing reads wait while a stream starts
 		ReadRoom:        streamingSvc, // the next episode's timing reads only with room beside the playing streams
+		Lines:           true,
+		Translator:      localtranslate.New(cfg.TranslateURL),
 	})
 	streamingSvc.SetSpeechTap(speechTap{subtitlesSvc})
 	streamingSvc.SetCueTap(cueTap{subtitlesSvc})

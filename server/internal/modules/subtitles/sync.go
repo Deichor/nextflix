@@ -210,6 +210,7 @@ const (
 	syncStateFailed    = "failed"   // no reference (file unreadable): served as it is
 	syncStateLive      = "live"     // timed (or replaced) from what was read and played so far; may still change
 	syncStateOriginal  = "original" // not timed: made for the file, or no file named (header only)
+	syncStateProven    = "proven"   // every line placed by a proof from the file's own tracks (lines.go)
 )
 
 type syncMeta struct {
@@ -235,6 +236,8 @@ type syncMeta struct {
 	SameSpeech bool `json:"same_speech,omitempty"`
 	// Aside: fitted to the windows of an own track set aside (fitRefs.setAside), not to the speech
 	Aside bool `json:"aside,omitempty"`
+	// Lines: made by the proof of its lines (proven, or replaced by a proven one)
+	Lines *linesMeta `json:"lines,omitempty"`
 }
 
 // syncVersion is the version of the timing. A result of an older one is timed again when it is
@@ -246,10 +249,17 @@ type syncMeta struct {
 // not stacked at offset steps.
 const syncVersion = 3
 
-func (m syncMeta) fits() bool { return m.State == syncStateSynced || m.State == syncStateUnchanged }
+func (m syncMeta) fits() bool {
+	return m.State == syncStateSynced || m.State == syncStateUnchanged || m.State == syncStateProven
+}
 
 // stale reports a result of an older timing.
-func (m *syncMeta) stale() bool { return m != nil && m.Version < syncVersion }
+func (m *syncMeta) stale() bool {
+	if m != nil && m.Lines != nil {
+		return m.Lines.Version < linesVersion
+	}
+	return m != nil && m.Version < syncVersion
+}
 
 // syncRef is the timing reference of one file.
 type syncRef struct {
@@ -329,6 +339,7 @@ type syncer struct {
 	// result key -> offsets of the last re-fit logged as held (logHeld)
 	heldLogged sync.Map
 	diags      map[string]*viewDiag // result key -> its viewing's diagnostics (sync_diag.go)
+	lines      *linesKeeper         // proven line times (lines.go)
 
 	refitDelay, refitGap, pendingGap time.Duration
 	lineWait                         time.Duration // the LineGate wait of one job (syncLineWait; tests shorten it)
@@ -342,7 +353,7 @@ func newSyncer(svc *Service) *syncer {
 		lists: map[string][]Sub{}, probes: map[string]mediaProbe{}, holes: map[string]*holeState{}, titles: map[string]aiMeta{},
 		lives: map[string]*liveFile{}, served: map[string]*servedSub{}, noLive: map[string]bool{}, early: map[string]bool{},
 		liveSem: make(chan struct{}, 1), refitDelay: liveRefitDelay, refitGap: liveRefitGap, pendingGap: livePendingGap,
-		lineWait: syncLineWait, roomWait: syncRoomWait, roomPoll: syncRoomPoll, playPoll: syncPlayPoll, altsAt: map[string]time.Time{}}
+		lineWait: syncLineWait, roomWait: syncRoomWait, roomPoll: syncRoomPoll, playPoll: syncPlayPoll, altsAt: map[string]time.Time{}, lines: newLinesKeeper()}
 	y.onGrow = y.scheduleRefit
 	return y
 }
@@ -398,11 +409,12 @@ type FileAnswer struct {
 	Sync    string // timing state of a subtitle served for a file ("" when not timed)
 	// Holes describes the holes found against a reference ("2 holes, 40 lines, 38 filled"; "" none)
 	Holes string
+	lines bool // its cues have proven times (syncMeta.Lines)
 }
 
 // serve answers a file request of a subtitle served for a file, the player at t (seconds of the
 // file, 0 unknown).
-func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t float64) (FileAnswer, error) {
+func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t float64) (out FileAnswer, err error) {
 	base, err := y.svc.File(ctx, inner)
 	if err != nil {
 		return FileAnswer{}, err
@@ -413,6 +425,12 @@ func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t flo
 	}
 	fk := syncFileKey(hash, index)
 	first, fresh := y.noteServed(key, inner, hash, index, t)
+	y.startLines(inner, hash, index, base, false)
+	defer func() {
+		if err == nil {
+			out = y.untilProven(key, base, out)
+		}
+	}()
 	// Live audio may still come: keep the players asking
 	listening := func() bool { return y.svc.cfg.LiveTiming && (fresh || y.livePlaying(fk)) }
 	pending := func() FileAnswer {
@@ -486,11 +504,16 @@ func (y *syncer) pretime(ctx context.Context, inner, hash string, index int) (st
 }
 
 // pretimeOne is pretime of one subtitle; base is its WebVTT (nil: File).
-func (y *syncer) pretimeOne(ctx context.Context, inner, hash string, index int, base []byte) (string, error) {
+func (y *syncer) pretimeOne(ctx context.Context, inner, hash string, index int, base []byte) (state string, err error) {
 	key, err := syncKey(inner, hash, index)
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if err == nil {
+			y.pretimeLines(ctx, inner, hash, index)
+		}
+	}()
 	if m := y.meta(key); m != nil && !m.stale() {
 		return m.State, nil
 	}
@@ -581,7 +604,7 @@ func (y *syncer) result(key string, base []byte) (FileAnswer, bool) {
 	if !ok {
 		return FileAnswer{}, false
 	}
-	return FileAnswer{VTT: b, Sync: m.State}, true
+	return FileAnswer{VTT: b, Sync: m.State, lines: m.Lines != nil}, true
 }
 
 func (y *syncer) meta(key string) *syncMeta {
@@ -606,7 +629,13 @@ func (y *syncer) meta(key string) *syncMeta {
 	return m
 }
 
+// store keeps a result. One made by the proof of its lines gives way only to another such one.
 func (y *syncer) store(key string, m syncMeta, vtt []byte) {
+	y.lines.store.Lock()
+	defer y.lines.store.Unlock()
+	if m.Lines == nil && y.keptLines(key) {
+		return
+	}
 	m.Version = syncVersion
 	if vtt != nil {
 		if err := y.svc.files.write("synced", key, ".vtt", vtt); err != nil {
@@ -691,6 +720,9 @@ func guardTiming(job func() error) (err error) {
 // checked, whose speech could not be read) is an error: the job is not started again for
 // syncRetryAfter.
 func (y *syncer) run(ctx context.Context, inner, hash string, index int, base []byte) error {
+	if key, err := syncKey(inner, hash, index); err != nil || y.keptLines(key) {
+		return err
+	}
 	if y.svc.cfg.LiveTiming {
 		y.sameCut(ctx, inner, hash, index, base)
 	}
@@ -770,6 +802,9 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	key, err := syncKey(inner, hash, index)
 	if err != nil {
 		return false
+	}
+	if y.keptLines(key) {
+		return true
 	}
 	var live []refWindow
 	var liveSecs float64
@@ -902,7 +937,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 			if am != nil {
 				if a, ok := y.result(altKey, altBase); ok {
 					altVTT = a.VTT
-				} else if am.State == syncStateSynced {
+				} else if am.State == syncStateSynced || am.State == syncStateProven {
 					am = nil // its timed cues are gone from the cache: time it again
 				}
 			}
@@ -2304,7 +2339,8 @@ func (y *syncer) listed(subs []Sub, made map[string]bool, hash string, index int
 }
 
 // fitOf is the stored timing result of a provider subtitle for the file: 1 fits (as served),
-// -1 does not fit, 0 unknown (also a result of an older timing: it is timed again when served).
+// fitProven fits by the proof of its lines, -1 does not fit, 0 unknown (also a result of an older
+// timing: it is timed again when served).
 func (y *syncer) fitOf(id, hash string, index int) int {
 	key, err := syncKey(id, hash, index)
 	if err != nil {
@@ -2314,6 +2350,8 @@ func (y *syncer) fitOf(id, hash string, index int) int {
 	switch {
 	case m == nil || m.stale():
 		return 0
+	case m.State == syncStateProven:
+		return fitProven
 	case m.fits():
 		return 1
 	case m.Live:

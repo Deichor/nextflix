@@ -37,6 +37,9 @@ docs/                       this folder
 | `tmdb` | TMDB HTTP client (v4 token as Bearer, on `upstream`), types, 24 h in-memory cache shared by catalog, providers and notifications; expired entries are kept 7 days and served when TMDB fails (see [DPI resilience](#dpi-resilience)) |
 | `upstream` | Resilient HTTP client for TMDB API, image CDN, the TMDB export files (search typo index) and subtitle providers: short timeouts, retries on a new connection, hedging (GETs), per-request budget, `Post` for repeatable POSTs (see [DPI resilience](#dpi-resilience)) |
 | `torbox` | TorBox debrid API client (`checkcached` in batches of 100, `createtorrent`, `mylist`, `requestdl`, `user/me`), Bearer key plus a `Nextflix/1.0` User-Agent (Cloudflare refuses default ones), HTTP/1.1 with short dial / TLS / header timeouts; the key never reaches an error message (see [Debrid](#debrid-torbox)) |
+| `mkvindex` | The subtitle tracks of a Matroska file and when each of their lines starts and ends, from its headers and index: a few MB in a handful of range reads |
+| `lineclock` | `Build` judges those tracks against each other and gives the time base of the ones that agree; `Fit` proves the lines of a subtitle on a base by the pattern of their starts |
+| `linewords` | `Place` proves the lines of a subtitle on the lines of a file by the rare words they share |
 | `localtranslate` | Client of the `translate` service: `Translate(ctx, from, to, lines)` gives one line back per line; `ErrUnavailable` when the service is off, busy, failing or has no model for the languages (see [Offline translation](#offline-translation-deploytranslate)) |
 
 ### Modules (`server/internal/modules/…`)
@@ -2069,6 +2072,43 @@ peers; buffered ahead 22 s of media after 10 s, 51 s after 20 s, 140 s after 30 
 1.9 GB range (≈ 18 min) after 90 s, then at the reader's pace. With a second torrent read at full speed next to it
 the playing one still got 20-24 MB/s (19 s ahead after 11 s, 72 s after 21 s), because that swarm was strong; with a
 weak playing swarm (3-5 active peers) the other torrents take the line, hence the playback priority.
+
+### Proven line times (`modules/subtitles/lines*.go`)
+
+The timing above estimates offsets from the speech. Most films carry something better: their own subtitle tracks, whose
+line times stand in the file's index. A Turkish provider subtitle is placed on them line by line, and only with a proof
+does it get the state `proven`, which is final and wins over every other result. Everything else goes on as above; the
+answers stay partial while the job runs, so the players take the new cues by themselves. `Config.Lines` turns it on.
+
+- The file (`lines.go`), one job per file (`lines|<file>`), started by the first request of a Turkish subtitle or by its
+  pre-timing: `mkvindex` reads the index (1-2 MB; the size comes from a one-byte range request) through the same URL and
+  behind the same gates as the window reads, 20 s after the request. `lineclock.Build` judges the tracks, the Turkish ones
+  left out. *Confirmed*: usable. *Unchecked* (too few tracks to confirm the base and none against it): usable once
+  the base's lines pass the own-track check (`checkOwn`) on the speech read or played so far, in at least 6 stretches
+  that span 60 % of it. *Never*: the tracks contradict each other, no Matroska, no lines in the index. The times
+  are moved by the file's `start_time`, the players' zero. Kept in `subtitles/synclines` with a version; a read that
+  failed is not kept and is tried again after 10 minutes.
+- The pattern (`lines_place.go`): `lineclock.Fit` of the subtitle's line starts on the base. It speaks from a share of 20 %
+  on, and when it places 97 % of the lines nothing else is asked.
+- The words (`lines_words.go`): English texts for the file's English lines, from its own track when that is on disk, files
+  of the torrent, provider subtitles (at most 4 downloads, OpenSubtitles only from disk; without English in the list the
+  providers are searched for it), last the extraction of the track where that is cheap. Each source goes through
+  `lineclock.Fit` onto the file's English lines, counts from a share of 50 % on and fills what the ones before left open. The
+  offline translator makes them Turkish (kept per file and text) and `linewords.Place` compares. Without a service or
+  an English text the pattern stands alone.
+- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s the line is left
+  out, and over 5 % of those refuse the subtitle. A line between two anchors at most 120 s and 0.3 s of shift apart gets their
+  shift, one before the first or after the last at most 60 s away. Lines in a stretch in doubt or past the end are left
+  out. `proven` takes 90 % of the lines, spanning 60 % of the film's dialogue. Lines left out are not shown; the result
+  counts and names them.
+- A subtitle whose words are not the file's while the texts cover 80 % of it (another episode) is `replaced` by the first of
+  3 others that is proven.
+- What a proven result means elsewhere: `store` lets no other timing overwrite it, `fitOf` gives `fitProven`, the ranking puts it
+  right after subtitles made for the file, another file of the same cut gets its offsets as an ordinary provisional fit,
+  and its holes are counted but not filled: the lines for them would come at unproven times.
+
+Measured on 458 titles with their own Turkish track hidden and damaged in 5 ways: 92 % of 2.5 million lines placed by the
+pattern, none more than 0.5 s off, and of 1,374 subtitles of other titles not one line proven.
 
 ### Offline translation (`deploy/translate`)
 
