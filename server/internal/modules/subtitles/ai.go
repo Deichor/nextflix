@@ -396,15 +396,12 @@ func (y *syncer) poorFor(inner, hash string, index int) bool {
 // aiAlternative is another source for a translation into lang than src (which does not fit the
 // file), from the file's last list; an OpenSubtitles download may be used for it.
 func (s *Service) aiAlternative(src, hash string, index int, lang string) string {
-	s.sync.mu.Lock()
-	list := s.sync.lists[syncFileKey(hash, index)]
 	var others []Sub
-	for _, x := range list {
+	for _, x := range s.sync.listOf(syncFileKey(hash, index)) {
 		if x.ID != src {
 			others = append(others, x)
 		}
 	}
-	s.sync.mu.Unlock()
 	if alt := s.pickAISource(others, lang); alt != nil {
 		return alt.ID
 	}

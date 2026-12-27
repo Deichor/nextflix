@@ -29,6 +29,8 @@ const (
 	maxTracks = 512
 
 	defaultScale = 1e6 // nanoseconds
+	videoType    = 1
+	audioType    = 2
 	subtitleType = 17
 	maxLines     = 1_500_000 // of all tracks together; files with karaoke reach 650,000
 )
@@ -86,6 +88,7 @@ type Line struct {
 // Track is a subtitle track.
 type Track struct {
 	Number          int
+	Stream          int    // its place among all streams of the file, as ffmpeg counts them
 	Codec           string // S_TEXT/UTF8, S_TEXT/ASS, S_HDMV/PGS, ...
 	Language        string // ISO 639-2; "eng" when the file says nothing, as the format has it
 	BCP47           string // may be empty; more precise than Language and goes before it
@@ -411,7 +414,7 @@ func (f *file) info(b []byte) error {
 }
 
 func (f *file) trackList(b []byte) error {
-	entries := 0
+	entries, streams := 0, 0
 	err := children(b, func(id uint32, body []byte) error {
 		if id != idTrackEntry {
 			return nil
@@ -420,6 +423,10 @@ func (f *file) trackList(b []byte) error {
 			return fmt.Errorf("%w: more than %d tracks", ErrBroken, maxTracks)
 		}
 		t, kind, err := parseTrack(body)
+		if err == nil && (kind == videoType || kind == audioType || kind == subtitleType) && t.Codec != "" {
+			t.Stream = streams
+			streams++
+		}
 		if err != nil || kind != subtitleType || t.Number == 0 {
 			return err
 		}

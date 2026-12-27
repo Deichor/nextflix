@@ -159,6 +159,9 @@ func compare(a, b float64) int {
 var compose = strings.NewReplacer("ı\u0307", "i", "i\u0307", "i", "g\u0306", "ğ", "s\u0327", "ş", "c\u0327", "ç",
 	"o\u0308", "ö", "u\u0308", "ü", "a\u0302", "a", "â", "a")
 
+// Stems are the words Place compares a line by.
+func Stems(text string) []string { return stems(text) }
+
 // stems returns the distinct words of a line without what follows an apostrophe (Turkish case endings), cut to a few
 // letters.
 func stems(text string) []string {

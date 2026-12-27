@@ -140,9 +140,9 @@ func TestReadsTracksAndLines(t *testing.T) {
 	const start = 12 // of the segment: its id and size
 	first := int64(len(ebml)) + start + 500
 	want := []Track{
-		{Number: 2, Codec: "S_HDMV/PGS", Language: "eng", Default: true, Forced: true, Encoded: true,
+		{Number: 2, Stream: 2, Codec: "S_HDMV/PGS", Language: "eng", Default: true, Forced: true, Encoded: true,
 			Lines: []Line{{1.5, UnknownEnd, first, -1}}},
-		{Number: 3, Codec: "S_TEXT/UTF8", Language: "ger", BCP47: "de-AT", Name: "Voll", HearingImpaired: true,
+		{Number: 3, Stream: 1, Codec: "S_TEXT/UTF8", Language: "ger", BCP47: "de-AT", Name: "Voll", HearingImpaired: true,
 			Lines: []Line{{1.5, 3.5, first, 77}, {4, 4, -1, -1}}},
 	}
 	for name, l := range map[string]layout{

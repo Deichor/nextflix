@@ -199,7 +199,7 @@ type candidate struct {
 	MovieHashHit bool
 	Pack         bool // a season pack (its names need not name the episode)
 	// AutoSync is the timing result for the playing file: 1 fits once timed, fitProven by the proof
-	// of its lines, -1 does not fit
+	// of its lines, -1 does not fit (also a subtitle of the file's own whose lines sit elsewhere)
 	AutoSync int
 }
 

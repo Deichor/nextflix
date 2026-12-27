@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -256,6 +257,15 @@ func TestWebOSAppThroughChain(t *testing.T) {
 			if w.Code != wantCode || w.Header().Get("Access-Control-Allow-Origin") != wantACAO {
 				t.Errorf("key %q, %s: got %d, ACAO %q", key, tc.name, w.Code, w.Header().Get("Access-Control-Allow-Origin"))
 			}
+		}
+	}
+}
+
+// A cross-origin player only sees the headers named here.
+func TestCorsExposesTheSubtitleHeaders(t *testing.T) {
+	for _, h := range []string{"X-Subtitle-Sync", "X-Subtitle-Proven", "X-Subtitle-Partial", "X-Subtitle-Holes"} {
+		if !slices.Contains(corsExpose, h) {
+			t.Errorf("%s is hidden", h)
 		}
 	}
 }

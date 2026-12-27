@@ -402,6 +402,7 @@ func (s *Service) rank(all []candidate, q Query) []Sub {
 		for i := range all {
 			if all[i].Synced {
 				made[all[i].ID] = true
+				all[i].AutoSync = s.sync.ownFitOf(all[i].ID, q.Hash, q.Index)
 			} else {
 				all[i].AutoSync = s.sync.fitOf(all[i].ID, q.Hash, q.Index)
 				all[i].Holes = s.sync.holesOf(all[i].ID, q.Hash, q.Index)
@@ -531,10 +532,17 @@ func (s *Service) fileFor(ctx context.Context, id string, t float64, holes bool)
 		if err != nil || !holes {
 			return a, err
 		}
+		if a.lines {
+			return s.withFill(ctx, a, s.sync.fillOf(inner, hash, index), t), nil
+		}
 		return s.withHoles(ctx, inner, hash, index, a, t), nil
 	}
 	vtt, partial, err := s.fileAt(ctx, id, t)
-	return FileAnswer{VTT: vtt, Partial: partial}, err
+	a := FileAnswer{VTT: vtt, Partial: partial}
+	if err != nil || !holes {
+		return a, err
+	}
+	return s.withOwn(ctx, id, a, t), nil
 }
 
 // PreTime starts the timing of a subtitle listed for a file that does not play yet (the next
@@ -547,6 +555,7 @@ func (s *Service) PreTime(ctx context.Context, id string) (string, error) {
 	if _, _, _, err := decodeID(id); err != nil {
 		return "", err
 	}
+	s.sync.pretimeOwn(ctx, id)
 	return syncStateOriginal, nil
 }
 

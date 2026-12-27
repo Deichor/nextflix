@@ -2104,8 +2104,45 @@ answers stay partial while the job runs, so the players take the new cues by the
 - A subtitle whose words are not the file's while the texts cover 80 % of it (another episode) is `replaced` by the first of
   3 others that is proven.
 - What a proven result means elsewhere: `store` lets no other timing overwrite it, `fitOf` gives `fitProven`, the ranking puts it
-  right after subtitles made for the file, another file of the same cut gets its offsets as an ordinary provisional fit,
-  and its holes are counted but not filled: the lines for them would come at unproven times.
+  right after subtitles made for the file, and another file of the same cut gets its offsets as an ordinary provisional
+  fit.
+- What the players are told: `X-Subtitle-Proven` is `yes`, `checking` or `no` ([API.md](API.md#subtitles-modulessubtitles)). An answer the
+  timing by the speech can still improve is never a final `no`: complete it says `checking`.
+- In the players: they switch to proven lines without cutting the line on screen (`cueSwitch.ts`, `CueSwitch.kt`), show
+  a line they already showed again only if its proven time comes 3 s or more after it left the screen, and mark a `no`
+  subtitle "Not verified" on its row in the subtitle menu.
+
+**The file's own Turkish** (`lines_own.go`), a track in it or a subtitle file of the torrent, is made for the file by name
+only, so its line starts are held against the base too (tracks from the index, files from their text; for a torrent file
+the video must be clear from the names and sizes). It *fits* when `OwnFit` puts 90 % of its lines in place and no run of
+12 others lies away from the base: `yes`, shown as it is. Else the pattern alone may place it under the bars above:
+`yes`, shown *moved*, its gaps filled. Else it is *refused*: `no`, shown as it is, no reference for other timings, and the
+provider subtitles are proven until one is, which the list then puts before it. Without a usable base it stays as it was,
+`no`. Under 100 lines, or only foreign parts, are not judged.
+
+**No empty stretches** (`lines_fill.go`). When a provider subtitle is proven, or an own one moved, the lines it lacks are
+looked for once and kept (`fill|<result>` in `synclines`, every line with its origin). A gap is a line of the base with an
+English text that no Turkish line covers. Without an English text nothing is filled.
+
+- Turkish subtitles join, split and shorten lines, so a line is no gap when: a Turkish line is still shown at its start or
+  comes within 1 s; the neighbour is much longer than its own English line, or has none; the lines around it have half the
+  words of its offline translation. A single line needs that translation, and lines missing in a row need 3 different words
+  between them. Sounds, music, speakers' names and cries are none.
+- Filled in this order, each at its base time: `own` (its unplaced lines, between the placed ones around them, by their
+  words), `other` (proven other Turkish subtitles, only where all a line covers is missing), `ai` (Claude, the filling of
+  [holes](API.md#holes), nearest to the player first), `offline` (the offline translation, when Claude is off, has no valid key or gave up). A line whose words are said next to it is left out.
+- The answer is `proven` and partial while the search or Claude runs. `X-Subtitle-Holes` counts what was missing.
+
+After a restart the job knows the file's last list and title: both are kept in `synclines` when they change, and read when
+first needed.
+
+The window reads of the timing by the speech wait for the pattern, at most 3 s beyond their usual delay, and stop between
+two windows once the lines are proven. They start at once when the file has no usable base, the base itself waits for
+speech, or the pattern alone did not prove the subtitle.
+
+Measured on the texts of 15 titles with an English and a Turkish track: of 8,824 English lines 64 were taken for gaps, nearly
+all songs the Turkish leaves out, a few lines said again. With stretches of 1-12 Turkish lines cut out, 94 % of the lines were
+found, 83 % without a translation.
 
 Measured on 458 titles with their own Turkish track hidden and damaged in 5 ways: 92 % of 2.5 million lines placed by the
 pattern, none more than 0.5 s off, and of 1,374 subtitles of other titles not one line proven.

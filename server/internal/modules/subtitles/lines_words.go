@@ -98,6 +98,28 @@ func (y *syncer) fileWords(ctx context.Context, hash string, index int, film *li
 // lineTexts gives the file's lines their English text, from sources that do not read the film and
 // do not use up a quota. It is kept on disk; one that covers too little is completed when asked again.
 func (y *syncer) lineTexts(ctx context.Context, hash string, index int, film *lineFilm) lineTexts {
+	mine := false
+	call := y.svc.flights.start("linestext|"+syncFileKey(hash, index), func() (any, error) {
+		mine = true
+		var t lineTexts
+		err := guardTiming(func() error {
+			t = y.findTexts(ctx, hash, index, film)
+			return nil
+		})
+		return t, err
+	})
+	select {
+	case <-call.done:
+		if t, _ := call.val.(lineTexts); len(t.Lines) > 0 || mine {
+			return t
+		}
+		return y.lineTexts(ctx, hash, index, film) // the job joined may have run out of its own time
+	case <-ctx.Done():
+		return lineTexts{}
+	}
+}
+
+func (y *syncer) findTexts(ctx context.Context, hash string, index int, film *lineFilm) lineTexts {
 	fk := syncFileKey(hash, index)
 	var kept lineTexts
 	if b, ok := y.svc.files.read(linesKind, "text|"+fk, ".json", 0); ok {
@@ -199,9 +221,7 @@ func nearestAt(s []float64, t float64) int {
 // English track when its text is on disk, English files of the torrent, English provider subtitles
 // (OpenSubtitles only from disk), at last the extraction of the own track where that is cheap.
 func (y *syncer) gatherTexts(ctx context.Context, hash string, index int, g *textGather) {
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var embedded, torrent, provider []string
 	sortTexts := func(subs []Sub) {
 		for _, s := range subs {
@@ -287,16 +307,20 @@ const linesListWait = 20 * time.Second
 // translateLines gives the Turkish of every line. Translations are kept on disk per file and text,
 // so only texts that are new are translated.
 func (y *syncer) translateLines(ctx context.Context, fk string, tr Translator, lines []lineText) ([]string, error) {
-	kept := struct {
+	type file struct {
 		Version int               `json:"version"`
 		Lines   map[string]string `json:"lines"`
-	}{}
-	if b, ok := y.svc.files.read(linesKind, linesLang+"|"+fk, ".json", 0); ok {
-		_ = json.Unmarshal(b, &kept)
 	}
-	if kept.Version != linesVersion || kept.Lines == nil {
-		kept.Version, kept.Lines = linesVersion, map[string]string{}
+	load := func() (kept file) {
+		if b, ok := y.svc.files.read(linesKind, linesLang+"|"+fk, ".json", 0); ok {
+			_ = json.Unmarshal(b, &kept)
+		}
+		if kept.Version != linesVersion || kept.Lines == nil {
+			kept = file{linesVersion, map[string]string{}}
+		}
+		return kept
 	}
+	kept := load()
 	var fresh []string
 	asked := map[string]bool{}
 	for _, l := range lines {
@@ -314,10 +338,13 @@ func (y *syncer) translateLines(ctx context.Context, fk string, tr Translator, l
 		if len(got) != len(fresh) {
 			return nil, fmt.Errorf("%d translations for %d lines", len(got), len(fresh))
 		}
+		y.lines.store.Lock()
+		kept = load() // another job may have added some
 		for i, s := range got {
 			kept.Lines[fresh[i]] = s
 		}
 		y.writeLines(linesLang+"|"+fk, kept)
+		y.lines.store.Unlock()
 		log.Printf("subtitles: lines of %s: %d lines translated offline in %s", truncateString(fk, 8), len(fresh), time.Since(start).Round(100*time.Millisecond))
 	}
 	out := make([]string, len(lines))

@@ -22,7 +22,7 @@ import (
 // timing by the speech (sync.go), which goes on for all others and until the proof is there.
 
 const (
-	linesVersion = 1 // of what is kept on disk and of the results; an older one is made again
+	linesVersion = 2 // of what is kept on disk and of the results; an older one is made again
 	linesKind    = "synclines"
 	linesLang    = "tr"
 
@@ -48,6 +48,7 @@ type lineFilm struct {
 	Doubt   []lineclock.Span `json:"doubt,omitempty"`
 	English []float64        `json:"english,omitempty"` // starts of its own English track that agrees with the base
 	Track   []lineSpan       `json:"track,omitempty"`   // unchecked: the base's lines, for the check
+	Own     []ownTrack       `json:"own,omitempty"`     // its Turkish tracks (lines_own.go)
 	End     float64          `json:"end,omitempty"`
 }
 
@@ -63,6 +64,7 @@ func (f *lineFilm) base() lineBase { return lineBase{starts: f.Base, doubt: f.Do
 // linesTry is a job that did not prove a subtitle: when it may run again.
 type linesTry struct {
 	at     time.Time
+	done   bool // it did: nothing to note
 	final  bool
 	speech int // stretches of speech known then, when it waits for more (-1: it does not)
 }
@@ -73,6 +75,10 @@ type linesKeeper struct {
 	failed map[string]time.Time // file key -> last index read that failed
 	asked  map[string]int       // file key -> stretches the speech check ran on
 	tried  map[string]linesTry  // result key -> its last job
+	own    map[string]*ownLines // result key -> judgement of an own subtitle (nil: none on disk)
+	videos map[string][2]int    // torrent subtitle -> its video and whether it is a forced one
+	fills  map[string]*lineFill // result key -> what fills it (nil: none on disk)
+	words  map[string]bool      // result keys the pattern alone did not prove: the words are being asked
 	sem    chan struct{}        // placings at a time (CPU)
 	poll   time.Duration        // how often a job looks whether the speech was read
 	store  sync.Mutex           // syncer.store: a proven result is not overwritten
@@ -80,7 +86,8 @@ type linesKeeper struct {
 
 func newLinesKeeper() *linesKeeper {
 	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, asked: map[string]int{},
-		tried: map[string]linesTry{}, sem: make(chan struct{}, 1), poll: time.Second}
+		tried: map[string]linesTry{}, own: map[string]*ownLines{}, videos: map[string][2]int{}, fills: map[string]*lineFill{},
+		words: map[string]bool{}, sem: make(chan struct{}, 1), poll: time.Second}
 }
 
 func (y *syncer) writeLines(key string, v any) {
@@ -293,17 +300,22 @@ func filmOf(x mkvindex.Index, probe mediaProbe) (*lineFilm, string) {
 	default:
 		return &lineFilm{State: linesNever, Why: "no track follows the whole film"}, ""
 	}
-	if f.State == linesUnchecked {
-		for _, t := range x.Tracks {
-			if t.Number != s.Base {
-				continue
+	spans := func(t mkvindex.Track) []lineSpan {
+		out := make([]lineSpan, len(t.Lines))
+		for i, l := range t.Lines {
+			if l.End == mkvindex.UnknownEnd {
+				l.End = l.Start + lineNoLength
 			}
-			for _, l := range t.Lines {
-				if l.End == mkvindex.UnknownEnd {
-					l.End = l.Start + lineNoLength
-				}
-				f.Track = append(f.Track, lineSpan{l.Start - probe.Start, l.End - probe.Start})
-			}
+			out[i] = lineSpan{l.Start - probe.Start, l.End - probe.Start}
+		}
+		return out
+	}
+	for _, t := range x.Tracks {
+		if f.State == linesUnchecked && t.Number == s.Base {
+			f.Track = spans(t)
+		}
+		if lineclock.Lang(t.Lang()) == linesLang && !t.Forced && len(t.Lines) >= ownMinLines {
+			f.Own = append(f.Own, ownTrack{t.Stream, spans(t)})
 		}
 	}
 	if s.Lang == "en" {

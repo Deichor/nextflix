@@ -328,7 +328,8 @@ func rankCandidates(cands []candidate, q Query) []Sub {
 		}
 	}
 
-	// In a language with a proven subtitle it goes right after the ones made for the file
+	// In a language with a proven subtitle it goes right after the ones made for the file, before
+	// those of them whose lines sit elsewhere
 	proven := map[string]bool{}
 	for _, c := range cands {
 		if c.AutoSync == fitProven {
@@ -405,7 +406,7 @@ func rankCandidates(cands []candidate, q Query) []Sub {
 			s.Label = langLabel(s.Language)
 		}
 		class := 0
-		if proven[c.Language] && tier < 2 && !c.Synced {
+		if proven[c.Language] && tier < 2 && (!c.Synced || c.AutoSync < 0) {
 			class = 2
 			if c.AutoSync == fitProven {
 				class = 1

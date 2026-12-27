@@ -81,6 +81,9 @@ func (h handler) file(c *gin.Context) {
 		state = syncStateOriginal
 	}
 	c.Header("X-Subtitle-Sync", state)
+	if a.Proven != "" {
+		c.Header("X-Subtitle-Proven", a.Proven)
+	}
 	if a.Holes != "" {
 		c.Header("X-Subtitle-Holes", a.Holes)
 	}
@@ -91,7 +94,8 @@ func (h handler) file(c *gin.Context) {
 		c.Data(http.StatusOK, "text/vtt; charset=utf-8", vtt)
 		return
 	}
-	if a.Sync == syncStateFailed || a.Sync == syncStateLive || a.Sync == syncStatePending {
+	if a.Sync == syncStateFailed || a.Sync == syncStateLive || a.Sync == syncStatePending ||
+		a.unsettled || a.Proven == provenChecking {
 		// The timing is tried again or improves later: no long browser cache
 		c.Header("Cache-Control", "no-store")
 	} else {

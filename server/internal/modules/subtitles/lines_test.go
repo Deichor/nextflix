@@ -373,10 +373,12 @@ func TestPatternProvesWithoutWords(t *testing.T) {
 	film := filmLines(1)
 	h := newLinesTest(t, mkvFile(agreeingTracks(film)), film, nil)
 	inner := h.turkish(t, "1|a|2|7|1", movedCues(film, threeCuts))
+	h.block = make(chan struct{})
 	first := h.ask(t, inner)
 	if !first.Partial || first.Sync == syncStateProven {
 		t.Fatalf("first answer %q, partial %v: the players would not ask again", first.Sync, first.Partial)
 	}
+	close(h.block)
 	h.idle(t)
 	a := h.ask(t, inner)
 	wantLines(t, a, film, 0.05, 0.98)
@@ -888,20 +890,6 @@ func TestRankingPutsProvenBeforeSynced(t *testing.T) {
 	}
 	if want := []string{"made", "proven", "same release", "synced", "forced", "english"}; !slices.Equal(ids, want) {
 		t.Fatalf("order %q", ids)
-	}
-}
-
-// Lines of a reference timed by the speech do not come between proven ones; its holes are counted.
-func TestHolesOfAProvenSubtitle(t *testing.T) {
-	h := newHoleTest(t, true)
-	key, _ := syncKey(h.trInner, h.hash, h.index)
-	h.s.sync.store(key, syncMeta{State: syncStateProven, Lines: &linesMeta{Version: linesVersion}}, renderVTT(h.trCues, false))
-	a, err := h.s.FileFor(context.Background(), h.tr, 310)
-	if err != nil || a.Sync != syncStateProven || a.Partial {
-		t.Fatalf("%q, partial %v, %v", a.Sync, a.Partial, err)
-	}
-	if n := len(vttCues(a.VTT)); n != len(h.trCues) || !strings.HasPrefix(a.Holes, "2 holes") || strings.Contains(a.Holes, "filled") {
-		t.Fatalf("%d lines of %d, holes %q", n, len(h.trCues), a.Holes)
 	}
 }
 

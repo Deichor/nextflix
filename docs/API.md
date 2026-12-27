@@ -654,6 +654,19 @@ used up, listed after the other items of its language; `ai_from`: the language a
 | `poor` | did not fit, nothing better: served as it is, final | no |
 | `failed` | no reference (file unreadable, or too dear to read and not playing): served as it is, tried again later (`no-store`) | no |
 
+`X-Subtitle-Proven` (exposed to CORS) tells whether the lines shown sit on proven times, see
+[Proven line times](ARCHITECTURE.md#proven-line-times-modulessubtitleslinesgo):
+
+| Value | Meaning |
+|---|---|
+| `yes` | they do: `proven`, a proven `replaced`, or the file's own subtitle that passed the check (`original` as it is, `proven` when it had to be moved) |
+| `checking` | the proof runs or waits (for speech, for its turn), or the timing by the speech can still improve |
+| `no` | the proof ended and could not prove this subtitle on this file |
+| absent | not covered: no file named, not Turkish, only the foreign parts, an AI translation, an OpenSubtitles hash match |
+
+An answer that is not partial and `yes` or `no` is final for the players. `checking` is `no-store`, and so is an answer whose
+proof is tried again later because something it needed failed.
+
 `pending`, `live` and `failed` answers are `no-store`; the final ones may be cached (`max-age=86400`). A partial
 answer has the `NOTE nextflix-partial` line and `X-Subtitle-Partial: 1`; ask again every 15 s (every 5 s while it is
 `pending` in the first 3 minutes after the subtitle was put on: the server re-fits such a viewing every 10 s of
@@ -662,7 +675,8 @@ The players keep an answer (and stop asking) only when it is final: a final stat
 `live`, `pending` or `failed` answer (no live audio for 90 s, e.g. the end of the file was heard) is asked again every
 60 s while the video plays; a failed request keeps the cues shown.
 A subtitle with holes also carries `X-Subtitle-Holes` (exposed to CORS): `2 holes, 40 lines` (`, 38 filled` with the
-AI translation on), see [Holes](#holes).
+AI translation on), see [Holes](#holes). For a proven subtitle the lines are those of the file's English text without a
+Turkish one, `filled` counts them from every source (other Turkish subtitles, Claude, the offline translation).
 
 Sources: subtitle files inside the torrent and embedded text tracks (whole when the file is small or mostly cached, else
 live: read from the playing position on while it streams, see ARCHITECTURE.md), OpenSubtitles.com
@@ -753,6 +767,9 @@ partial (players keep asking), with `NOTE nextflix-ai-translating` while the pla
 log line adds `filled N lines with AI` once the holes are done. Without the AI translation the holes only count in
 the ranking.
 
+A proven subtitle is not compared this way: its gaps are found line by line and filled from more sources, see
+[Proven line times](ARCHITECTURE.md#proven-line-times-modulessubtitleslinesgo).
+
 ### AI translation
 
 With `CLAUDE_CODE_OAUTH_TOKEN` in `server.env` the requests go through the Claude Code program in the server image,
@@ -840,13 +857,15 @@ log-safe tokens (Turkish letters folded to ASCII, other characters `_`, at most 
 - `subs`: a subtitle was loaded, or a later answer changed it. `id` (8 hex chars of the FNV-1a hash of the whole id;
   before TV app 0.1.24 its first 24 chars, the same for every subtitle timed for one file; the server's timing lines
   of a subtitle served for a file end in the same `id=`), `cues`, `partial`, `sync`
-  (raw `X-Subtitle-Sync`; `-` none, `hidden` when the browser cannot read it on a cross-origin answer), `why` (`open`
+  (raw `X-Subtitle-Sync`; `-` none, `hidden` when the browser cannot read it on a cross-origin answer), `proven`
+  (optional: `X-Subtitle-Proven`, `yes`, `no` or `checking`), `why` (`open`
   the file's first default pick, `auto` a later pick by the player (fuller list, late upload), `user`, `fallback` (the
   one before gave no cues), `poll` (the subtitle asked again)), `first` / `last` (start of the first / last cue,
   0.1 s), `subdelay` (s, + shows them later); the first event of a subtitle also has `lang`, `provider` (`source` of
   the list item: `opensubtitles`, `subdl`, `subsource`, `turkcealtyazi`, `torrent`, `embedded` ...) and `name` (its
-  release name). A `poll` is logged only when the cues were replaced, `partial` / `sync` changed, or the cues moved,
-  against the last `subs` event: `shift` (median start change of the cues matched by text, 0.1 s), `moved` (how many
+  release name). A `poll` is logged only when the cues were replaced, `partial` / `sync` / `proven` changed, or the cues moved,
+  against the last `subs` event: `shift` (median start change of the cues matched by text, 0.1 s; left out when `proven` is
+  there, an event has at most 16 fields: `mshift` still gives the move), `moved` (how many
   moved by 0.1 s or more), and of the moved cues `mfrom` / `mto` (first / last start, 0.1 s), `mshift` (median change)
   and `mmax` (the change largest in size, signed), `near` (how many start, before or after, from 5 s before to 120 s
   after the time shown) and `here` (change of the cue on screen, 0 when it stayed; none when no cue shows). Moves near

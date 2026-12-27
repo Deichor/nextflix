@@ -410,6 +410,10 @@ type FileAnswer struct {
 	// Holes describes the holes found against a reference ("2 holes, 40 lines, 38 filled"; "" none)
 	Holes string
 	lines bool // its cues have proven times (syncMeta.Lines)
+	// Proven: what the proof of its lines says (provenYes...; "" not covered by it)
+	Proven string
+	// unsettled: a later request may be answered better, although this one is complete
+	unsettled bool
 }
 
 // serve answers a file request of a subtitle served for a file, the player at t (seconds of the
@@ -428,7 +432,7 @@ func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t flo
 	y.startLines(inner, hash, index, base, false)
 	defer func() {
 		if err == nil {
-			out = y.untilProven(key, base, out)
+			out = y.untilProven(key, inner, hash, index, base, out)
 		}
 	}()
 	// Live audio may still come: keep the players asking
@@ -542,9 +546,7 @@ func (y *syncer) nextPick(ctx context.Context, hash string, index int, inner str
 	if err != nil {
 		return "", nil
 	}
-	y.mu.Lock()
-	list := append([]Sub(nil), y.lists[syncFileKey(hash, index)]...)
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	quota := !y.svc.OpenSubtitlesQuotaUntil().IsZero()
 	tries := 0
 	for _, s := range list {
@@ -726,7 +728,10 @@ func (y *syncer) run(ctx context.Context, inner, hash string, index int, base []
 	if y.svc.cfg.LiveTiming {
 		y.sameCut(ctx, inner, hash, index, base)
 	}
-	ref, err := y.reference(ctx, hash, index)
+	ref, err := y.reference(y.untilPlaced(ctx, inner, hash, index), hash, index)
+	if errors.Is(err, errLinesProven) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -1545,9 +1550,7 @@ func (y *syncer) alternatives(hash string, index int, inner string) []string {
 	if err != nil {
 		return nil
 	}
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var out, cached []string
 	for _, s := range list {
 		in, _, _, ok := unwrapSyncID(s.ID)
@@ -1656,7 +1659,13 @@ func (y *syncer) reference(ctx context.Context, hash string, index int) (syncRef
 			return syncRef{}, ctx.Err()
 		}
 		starts := windowStarts(probe.Duration, syncWindowLen, r.MaxWindows)
+		waitPlaced(ctx)
 		for _, at := range starts {
+			if linesProven(ctx) {
+				log.Printf("subtitles: timing reference of %s:%d: not needed after %d windows, %d MB: the lines are proven", hash[:8], index,
+					len(r.Windows), r.bytesRead()>>20)
+				return syncRef{}, errLinesProven
+			}
 			if w, speech, err := y.readWindow(ctx, hash, url, probe, at, r.bytesRead()); err == nil {
 				r.Windows = append(r.Windows, w)
 				r.Speech = append(r.Speech, speech...)
@@ -2217,9 +2226,7 @@ func (y *syncer) knownFPS(hash string, index int) float64 {
 // fullReference returns the cues of a subtitle made for the file (shipped in the torrent, or
 // an embedded track or hash match already on disk) to time against, nil without one.
 func (y *syncer) fullReference(ctx context.Context, hash string, index int) []span {
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var files []torrFile
 	filesRead := false
 	for _, s := range list {
@@ -2228,6 +2235,9 @@ func (y *syncer) fullReference(ctx context.Context, hash string, index int) []sp
 		}
 		if _, _, _, wrapped := unwrapSyncID(s.ID); wrapped {
 			continue // timed by us, not made for the file
+		}
+		if key, err := syncKey(s.ID, hash, index); err == nil && y.ownFitOf(s.ID, hash, index) != 0 && y.knownOwn(key).State != ownFits {
+			continue // its lines sit elsewhere
 		}
 		source, _, ref, err := decodeID(s.ID)
 		if err != nil {
@@ -2329,13 +2339,36 @@ func (y *syncer) listed(subs []Sub, made map[string]bool, hash string, index int
 		}
 		subs[i].ID = wrapSyncID(s.ID, hash, index)
 	}
+	fk := syncFileKey(hash, index)
+	if !slices.Equal(y.listOf(fk), subs) {
+		y.keepList(fk, slices.Clone(subs))
+		y.writeLines("list|"+fk, subs)
+	}
+	return subs
+}
+
+func (y *syncer) keepList(fk string, subs []Sub) {
 	y.mu.Lock()
+	defer y.mu.Unlock()
 	if len(y.lists) > 200 {
 		y.lists = map[string][]Sub{}
 	}
-	y.lists[syncFileKey(hash, index)] = append([]Sub(nil), subs...)
+	y.lists[fk] = subs
+}
+
+// listOf is the file's last list, also from before a restart.
+func (y *syncer) listOf(fk string) []Sub {
+	y.mu.Lock()
+	list, ok := y.lists[fk]
 	y.mu.Unlock()
-	return subs
+	if ok {
+		return list
+	}
+	if b, found := y.svc.files.read(linesKind, "list|"+fk, ".json", 0); found {
+		_ = json.Unmarshal(b, &list)
+	}
+	y.keepList(fk, list)
+	return list
 }
 
 // fitOf is the stored timing result of a provider subtitle for the file: 1 fits (as served),
