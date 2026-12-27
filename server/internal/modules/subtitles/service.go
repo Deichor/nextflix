@@ -538,6 +538,9 @@ func (s *Service) fileFor(ctx context.Context, id string, t float64, holes bool)
 		if err != nil || !holes {
 			return a, err
 		}
+		if a.stale {
+			return a, nil
+		}
 		if a.lines {
 			return s.withFill(ctx, a, s.sync.fillOf(inner, hash, index), t), nil
 		}

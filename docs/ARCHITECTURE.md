@@ -2141,8 +2141,11 @@ whole, or from some scene on. The speech decides, per stretch of 60 s with 4 lin
   told when the file is served, from what is confirmed by then, and no result depends on it: no line moves when the part widens.
 - The reads: with a base to check, the timing reference is read at 8-10 stretches from the first line to the last, moved up to 75 s to
   where more is said, instead of evenly over the file. Only the speech is read there, the lines come from the index. Two
-  more go where they help most when that is not enough, as far as the 800 MB per file reach (`linesheard|<file>`). No place is read twice, also when it came back short or silent; after
-  a read that failed the rest is tried again 10 minutes later. A file of which 8
+  more go where they help most when that is not enough, as far as the 800 MB per file reach (`linesheard|<file>`). Only stretches
+  with speech and at least 4 lines count as one of the at most 12; the bytes always count, also those of failed reads. No place is read
+  twice, also when it came back short or silent, and 36 reads per file are the end. A place that cannot be read is left out and the
+  others go on; three in a row end the round. Failed places are asked again 10 minutes later, those before the first success at once
+  after it. A read has 75 s, twice that when it started slowly and would get its bytes by then at its present pace. A file of which 8
   stretches do not fit them, but 6 or 7 do, gets those for this check only, while the playing streams leave room for it
   (`RoomToRead`); fewer are not read.
 - Measured on 60 files heard nearly as a whole, with their own lines: no base moved by 1 s or more, as a whole, from any

@@ -247,6 +247,7 @@ func ffmpegSyncWindow(ctx context.Context, url string, p mediaProbe, start, leng
 		return refWindow{}, err
 	}
 	defer stop()
+	countRead(ctx, used)
 	w, err := readSyncWindow(ctx, capped, p, start, length)
 	w.Read = used()
 	return w, err
@@ -408,7 +409,11 @@ func readSyncWindow(ctx context.Context, url string, p mediaProbe, start, length
 		speech = speech[:frames]
 	}
 	if len(speech) < frames/2 {
-		return refWindow{}, fmt.Errorf("window at %.0fs: only %d frames read", start, len(speech))
+		short := fmt.Errorf("window at %.0fs: only %.1f s of %.0f read", start, float64(len(speech))/syncRate, length)
+		if err != nil {
+			short = fmt.Errorf("%w: %w", short, err)
+		}
+		return refWindow{}, short
 	}
 	return refWindow{Start: start, Kind: "audio", Speech: speech}, nil
 }

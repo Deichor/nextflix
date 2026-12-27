@@ -163,22 +163,30 @@ func (y *syncer) pretimeLines(ctx context.Context, inner, hash string, index int
 	}
 }
 
-// untilProven keeps the players asking while the proof of a subtitle's lines runs, and gives them
-// one that came while the answer was made.
+// untilProven keeps the players asking while the proof of a subtitle's lines runs (also when an older version of it
+// left some), and gives them one that came while the answer was made.
 func (y *syncer) untilProven(key, inner, hash string, index int, base []byte, a FileAnswer) FileAnswer {
 	if _, lang, _, err := decodeID(inner); err != nil || lang != linesLang || !y.svc.cfg.Lines {
 		return a
 	}
-	if !a.lines && y.svc.flights.running(linesFlight(key)) {
+	if (!a.lines || a.stale) && y.svc.flights.running(linesFlight(key)) {
 		if a.Proven = provenChecking; !a.Partial {
 			a.VTT, a.Partial = renderVTT(vttCues(a.VTT), true), true
 		}
 		return a
 	}
-	if !a.lines && y.keptLines(key) {
+	if (!a.lines || a.stale) && y.keptLines(key) {
 		if b, ok := y.result(key, base); ok {
 			a = b
 		}
+	}
+	if a.stale {
+		// The lines as they were, never the last word: the players ask on until the new result is there
+		a.Proven, a.unsettled = provenChecking, true
+		if !a.Partial {
+			a.Sync = syncStateLive
+		}
+		return a
 	}
 	if a.lines {
 		return y.provenOn(a, hash, index)
@@ -216,7 +224,7 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 			}
 			log.Printf("subtitles: lines of %s on %s:%d wait: its base is not confirmed, %s id=%s", shortSubID(inner), hash[:8], index, why,
 				syncLogID(inner, hash, index))
-			return linesTry{speech: n, retry: y.recentlyFailed(heardFailed(syncFileKey(hash, index)))}, nil
+			return linesTry{speech: n, retry: ctx.Err() != nil || y.recentlyFailed(heardFailed(syncFileKey(hash, index)))}, nil
 		}
 		if !ok {
 			// The timing by the speech reads it now

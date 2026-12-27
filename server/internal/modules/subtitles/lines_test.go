@@ -959,6 +959,43 @@ func TestOlderResultsAreUpgraded(t *testing.T) {
 	}
 }
 
+// Lines of an older version are shown while the new ones are made, never as the last word, and what fills them is
+// not kept for the new ones.
+func TestOlderLinesAreNotFinal(t *testing.T) {
+	film := filmLines(18)
+	h := newLinesTest(t, mkvFile(agreeingTracks(film)), film, nil)
+	sub := movedCues(film, func(x float64) float64 { return x + 3 })
+	inner := h.turkish(t, "1|a|2|7|1", sub)
+	y, key := h.svc.sync, mustKey(t, inner)
+	old := syncMeta{State: syncStateProven, Lines: &linesMeta{Version: linesVersion - 1}}
+	y.store(key, old, renderVTT(sub, false))
+	if in := y.fillOf(inner, syncHash, 1); in.key != "" {
+		t.Error("the old lines are filled")
+	}
+	notFinal := func(when string, a FileAnswer) {
+		t.Helper()
+		if a.Proven != provenChecking || a.Sync == syncStateProven && !a.Partial || !a.Partial && !a.unsettled {
+			t.Errorf("%s: proven %q, state %q, partial %v", when, a.Proven, a.Sync, a.Partial)
+		}
+	}
+	b, _ := y.result(key, renderVTT(sub, false))
+	notFinal("no job runs", y.untilProven(key, inner, syncHash, 1, renderVTT(sub, false), b))
+	done := make(chan struct{})
+	y.svc.flights.start(linesFlight(key), func() (any, error) { <-done; return nil, nil })
+	a := y.untilProven(key, inner, syncHash, 1, renderVTT(sub, false), b)
+	if notFinal("the job runs", a); !a.Partial {
+		t.Error("complete while the job runs")
+	}
+	close(done)
+	h.idle(t)
+	notFinal("the first answer", h.ask(t, inner))
+	h.idle(t)
+	now := h.ask(t, inner)
+	if wantLines(t, now, film, .05, .98); now.Proven != provenYes && now.Proven != provenPart {
+		t.Errorf("the new result: proven %q", now.Proven)
+	}
+}
+
 func TestPreTimingOpensProven(t *testing.T) {
 	film := filmLines(17)
 	room := &roomVar{}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math"
 	"slices"
@@ -62,6 +63,7 @@ type fillLine struct {
 // lineFill is what fills a proven subtitle on one file.
 type lineFill struct {
 	Version int        `json:"version"`
+	For     uint64     `json:"for"`   // the lines it was made for (shownSum)
 	Cover   float64    `json:"cover"` // share of the file's lines whose English is known
 	Missing int        `json:"missing"`
 	Holes   []subHole  `json:"holes,omitempty"` // the missing lines by stretch
@@ -388,6 +390,20 @@ func (y *syncer) knownFill(key string) *lineFill {
 	return out
 }
 
+// fillFor is knownFill when it was made for these very lines: a result made again has others.
+func (y *syncer) fillFor(in fillInput) *lineFill {
+	if f := y.knownFill(in.key); f != nil && f.For == shownSum(in.shown) {
+		return f
+	}
+	return nil
+}
+
+func shownSum(shown []liveCue) uint64 {
+	h := fnv.New64a()
+	h.Write(renderVTT(shown, false))
+	return h.Sum64()
+}
+
 func (k *linesKeeper) keepFill(key string, f *lineFill) {
 	if len(k.fills) >= 200 {
 		clear(k.fills)
@@ -418,7 +434,7 @@ func (y *syncer) fillOf(inner, hash string, index int) fillInput {
 	}
 	m := y.meta(in.key)
 	b, ok := y.svc.files.read("synced", in.key, ".vtt", 0)
-	if m == nil || m.Lines == nil || m.State != syncStateProven || !ok {
+	if m == nil || m.Lines == nil || m.stale() || m.State != syncStateProven || !ok {
 		in.key = ""
 		return in
 	}
@@ -454,7 +470,7 @@ func (y *syncer) fillOf(inner, hash string, index int) fillInput {
 // startFill looks for what fills a proven subtitle, once per result.
 func (y *syncer) startFill(in fillInput, pre bool) {
 	key := "fill|" + in.key
-	if in.key == "" || y.knownFill(in.key) != nil {
+	if in.key == "" || y.fillFor(in) != nil {
 		return
 	}
 	if t, ok := y.lastTry(key); ok && time.Since(t.at) < syncRetryAfter {
@@ -498,7 +514,7 @@ func (y *syncer) fillLines(ctx context.Context, in fillInput) (*lineFill, error)
 			return nil, ctx.Err()
 		}
 	}
-	f := &lineFill{Version: linesVersion, Cover: texts.Cover}
+	f := &lineFill{Version: linesVersion, For: shownSum(in.shown), Cover: texts.Cover}
 	missing := g.open(shown)
 	f.Missing, f.Holes = len(missing), g.stretches(missing, shown)
 	var got []fillLine
@@ -610,14 +626,14 @@ func (s *Service) withFill(ctx context.Context, a FileAnswer, in fillInput, t fl
 	if in.key == "" {
 		return a
 	}
-	f := y.knownFill(in.key)
+	f := y.fillFor(in)
 	if f == nil {
 		y.startFill(in, false)
 		if y.svc.flights.running("linefill|" + in.key) {
 			a.VTT, a.Partial = renderVTT(vttCues(a.VTT), true), true
 			return a
 		}
-		if f = y.knownFill(in.key); f == nil {
+		if f = y.fillFor(in); f == nil {
 			a.unsettled = true
 			return a
 		}

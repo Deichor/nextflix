@@ -414,6 +414,7 @@ type FileAnswer struct {
 	// Holes describes the holes found against a reference ("2 holes, 40 lines, 38 filled"; "" none)
 	Holes string
 	lines bool // its cues have proven times (syncMeta.Lines)
+	stale bool // made by an older version of the proof
 	// Proven: what the proof of its lines says (provenYes...; "" not covered by it)
 	Proven string
 	// unsettled: a later request may be answered better, although this one is complete
@@ -610,7 +611,7 @@ func (y *syncer) result(key string, base []byte) (FileAnswer, bool) {
 	if !ok {
 		return FileAnswer{}, false
 	}
-	return FileAnswer{VTT: b, Sync: m.State, lines: m.Lines != nil}, true
+	return FileAnswer{VTT: b, Sync: m.State, lines: m.Lines != nil, stale: m.Lines != nil && m.stale()}, true
 }
 
 func (y *syncer) meta(key string) *syncMeta {
@@ -2177,7 +2178,7 @@ func (y *syncer) readOne(ctx context.Context, url string, p mediaProbe, at float
 		if err := ctx.Err(); err != nil {
 			return refWindow{}, err
 		}
-		return refWindow{}, errors.New("the file plays")
+		return refWindow{}, errFilePlays
 	}
 	timeout := syncWindowTimeout
 	if rate > 0 {
@@ -2185,7 +2186,66 @@ func (y *syncer) readOne(ctx context.Context, url string, p mediaProbe, at float
 	}
 	wctx, cancel := context.WithTimeout(context.WithValue(ctx, readRateKey{}, rate), timeout)
 	defer cancel()
-	return y.read(wctx, url, p, at, syncWindowLen)
+	if ctx.Value(patientReadKey{}) != nil {
+		var got readBytesNow
+		wctx, cancel = context.WithCancel(context.WithValue(context.WithValue(ctx, readRateKey{}, rate), readBytesKey{}, &got))
+		defer cancel()
+		go got.watch(wctx, cancel, timeout, p.Bitrate*syncWindowLen)
+	}
+	began := time.Now()
+	w, err := y.read(wctx, url, p, at, syncWindowLen)
+	if err != nil && wctx.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("%w (stopped after %s, %d MB)", err, time.Since(began).Round(time.Second), w.Read>>20)
+	}
+	return w, err
+}
+
+var errFilePlays = errors.New("the file plays")
+
+type (
+	patientReadKey struct{}
+	readBytesKey   struct{}
+)
+
+// readBytesNow counts the bytes of a read under way.
+type readBytesNow struct {
+	mu   sync.Mutex
+	used func() int64
+}
+
+func (r *readBytesNow) bytes() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.used == nil {
+		return 0
+	}
+	return r.used()
+}
+
+// countRead lets the read under ctx be watched.
+func countRead(ctx context.Context, used func() int64) {
+	if r, _ := ctx.Value(readBytesKey{}).(*readBytesNow); r != nil {
+		r.mu.Lock()
+		r.used = used
+		r.mu.Unlock()
+	}
+}
+
+// watch ends a read at its time limit, or at twice that when it started slowly (a torrent that has to find its
+// peers first) and at the pace of the last fifth would bring its bytes by then.
+func (r *readBytesNow) watch(ctx context.Context, cancel func(), limit time.Duration, need float64) {
+	wait := func(d time.Duration) bool { return sleepCtx(ctx, d) == nil }
+	if !wait(limit * 4 / 5) {
+		return
+	}
+	before := r.bytes()
+	if !wait(limit / 5) {
+		return
+	}
+	if now := r.bytes(); now > before && float64(now)+5*float64(now-before) >= need {
+		wait(limit)
+	}
+	cancel()
 }
 
 // windowStarts spreads reference windows over the file: from the opening scene to before the

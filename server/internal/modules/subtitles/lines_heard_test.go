@@ -219,6 +219,14 @@ func TestReadingSpeechForABaseEnds(t *testing.T) {
 		w.Speech = make([]byte, len(w.Speech))
 		return w
 	}
+	failing := func(read int64, which func(n int, at float64) bool) reader {
+		return func(n int, ctx context.Context, url string, p mediaProbe, at, length float64) (refWindow, error) {
+			if which(n, at) {
+				return refWindow{Read: read}, errors.New("cut off")
+			}
+			return truth(ctx, url, p, at, length)
+		}
+	}
 	for _, c := range []struct {
 		name         string
 		read         reader
@@ -227,17 +235,17 @@ func TestReadingSpeechForABaseEnds(t *testing.T) {
 		checked      bool
 	}{
 		{"all is well", good, bitrate, 8, 12, true},
-		{"an error in the middle", func(n int, ctx context.Context, url string, p mediaProbe, at, length float64) (refWindow, error) {
-			if n == 4 {
-				return refWindow{}, errors.New("cut off")
-			}
-			return truth(ctx, url, p, at, length)
-		}, bitrate, 4, 4, false},
-		{"every window short", some(1, func(w refWindow) refWindow { return cut(w, .1) }), bitrate, 6, syncMaxWindows, false},
-		{"every window empty", some(1, func(w refWindow) refWindow { return cut(w, 0) }), bitrate, 6, syncMaxWindows, false},
-		{"some windows short", some(3, func(w refWindow) refWindow { return cut(w, .4) }), bitrate, 8, syncMaxWindows, true},
-		{"no speech anywhere", some(1, silent), bitrate, 6, syncMaxWindows, false},
-		{"no speech in some", some(4, silent), bitrate, 8, syncMaxWindows, true},
+		{"an error in the middle", failing(0, func(n int, _ float64) bool { return n == 4 }), bitrate, 9, 13, true},
+		{"errors here and there", failing(0, func(n int, _ float64) bool { return n%4 == 0 }), bitrate, 9, 18, true},
+		{"the start cannot be read", failing(0, func(_ int, at float64) bool { return at < 60 }), bitrate, 10, 14, true},
+		{"three errors in a row", failing(0, func(n int, _ float64) bool { return n > 3 }), bitrate, 6, 6, false},
+		{"nothing can be read", failing(0, func(int, float64) bool { return true }), bitrate, 3, 3, false},
+		{"errors use up the budget", failing(syncByteBudget/3, func(n int, _ float64) bool { return n%2 == 0 }), bitrate, 6, 6, false},
+		{"every window short", some(1, func(w refWindow) refWindow { return cut(w, .1) }), bitrate, 6, heardReadsMost, false},
+		{"every window empty", some(1, func(w refWindow) refWindow { return cut(w, 0) }), bitrate, 6, heardReadsMost, false},
+		{"some windows short", some(3, func(w refWindow) refWindow { return cut(w, .4) }), bitrate, 8, heardReadsMost, true},
+		{"no speech anywhere", some(1, silent), bitrate, syncMaxWindows + 1, heardReadsMost, false},
+		{"no speech in some", some(4, silent), bitrate, 8, heardReadsMost, true},
 		{"the budget runs out", func(n int, ctx context.Context, url string, p mediaProbe, at, length float64) (refWindow, error) {
 			w, err := truth(ctx, url, p, at, length)
 			w.Read = syncByteBudget / 3
@@ -270,7 +278,7 @@ func TestReadingSpeechForABaseEnds(t *testing.T) {
 			var wg sync.WaitGroup
 			for range 2 {
 				wg.Go(func() {
-					for range 2 * syncMaxWindows {
+					for range 2 * heardReadsMost {
 						if !y.readHearing(ctx, syncHash, 1, f) {
 							return
 						}
@@ -288,13 +296,102 @@ func TestReadingSpeechForABaseEnds(t *testing.T) {
 			}
 			for i, a := range asked {
 				for _, b := range asked[i+1:] {
-					if math.Abs(a-b) < syncWindowLen/2 {
+					if math.Abs(a-b) < syncWindowLen/2 && !(c.name == "the start cannot be read" && a == b && a < 60) {
 						t.Fatalf("read twice: %v", asked)
 					}
 				}
 			}
+			t.Logf("%d reads", len(asked))
 			if got := y.knownFilm(fk).Checked; got != c.checked {
 				t.Errorf("confirmed %v after %d reads", got, len(asked))
+			}
+		})
+	}
+}
+
+// Places that failed are asked again later: at once when the source only started slowly, else after a while.
+func TestFailedSpeechIsReadLater(t *testing.T) {
+	film := filmLines(47)
+	h := newLinesTest(t, mkvFile([]mkvTrack{{number: 2, lang: "eng", lines: film}}), film, nil)
+	y := h.svc.sync
+	f, err := y.lineFilm(context.Background(), syncHash, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fk := syncFileKey(syncHash, 1)
+	st, release := y.refState(fk)
+	y.saveRef(fk, st, syncRef{Probe: mediaProbe{Duration: filmLength, Audio: 1, OwnSub: -1, Bitrate: 500 << 10}, Skipped: true})
+	release()
+	truth := readTruth(spansOf(film), new(int))
+	var asked []float64
+	fails := func(n int) bool { return n <= 2 || n == 6 }
+	y.read = func(ctx context.Context, url string, p mediaProbe, at, length float64) (refWindow, error) {
+		if asked = append(asked, at); fails(len(asked)) {
+			return refWindow{}, errors.New("cut off")
+		}
+		return truth(ctx, url, p, at, length)
+	}
+	if !y.readHearing(context.Background(), syncHash, 1, f) {
+		t.Fatal("nothing was read")
+	}
+	if len(asked) < 6 || asked[3] != asked[0] || asked[4] != asked[1] {
+		t.Fatalf("the slow start is not made good: %v", asked)
+	}
+	bad, n := asked[5], len(asked)
+	if slices.Contains(asked[6:], bad) {
+		t.Fatalf("%.0f s was asked again at once: %v", bad, asked)
+	}
+	if y.readHearing(context.Background(), syncHash, 1, f); len(asked) != n {
+		t.Fatal("read again before its time")
+	}
+	y.mu.Lock()
+	y.failed[heardFailed(fk)] = time.Now().Add(-2 * syncRetryAfter)
+	y.mu.Unlock()
+	if slices.Contains(y.askSpeech(fk, nil), bad) {
+		t.Error("the failed place is taken for read")
+	}
+}
+
+// Stretches without speech do not use up the reads.
+func TestSilentStretchesDoNotCount(t *testing.T) {
+	film := filmLines(48)
+	w := truthWindows(spansOf(film), []float64{600}, .1, 0, 1)[0]
+	var starts []float64
+	for _, c := range film {
+		starts = append(starts, c.start)
+	}
+	if !tells(starts, w) {
+		t.Error("speech with lines says nothing")
+	}
+	short, silent := w, w
+	short.Speech, silent.Speech = w.Speech[:200], make([]byte, len(w.Speech))
+	if tells(starts, short) || tells(starts, silent) || tells(nil, w) {
+		t.Error("a stretch that says nothing counts")
+	}
+}
+
+// A read is stopped at its limit, unless it started slowly and gets there now.
+func TestSlowStartIsWaitedFor(t *testing.T) {
+	const limit = 100 * time.Millisecond
+	for _, c := range []struct {
+		name string
+		rate func(at time.Duration) int64 // bytes by then
+		more bool
+	}{
+		{"nothing comes", func(time.Duration) int64 { return 0 }, false},
+		{"it stalled", func(time.Duration) int64 { return 500 }, false},
+		{"much too slow", func(at time.Duration) int64 { return int64(at / time.Millisecond) }, false},
+		{"a late start", func(at time.Duration) int64 { return max(0, int64((at-70*time.Millisecond)/time.Millisecond)*20) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			began := time.Now()
+			var got readBytesNow
+			countRead(context.WithValue(ctx, readBytesKey{}, &got), func() int64 { return c.rate(time.Since(began)) })
+			got.watch(ctx, cancel, limit, 1000)
+			if took := time.Since(began); ctx.Err() == nil || (took >= 2*limit) != c.more {
+				t.Errorf("stopped after %s", took)
 			}
 		})
 	}

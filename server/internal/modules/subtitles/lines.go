@@ -111,6 +111,7 @@ type linesKeeper struct {
 	failed map[string]time.Time // file key -> last index read that failed
 	heard  map[string]heardTry  // file key -> what the speech last said about its base
 	asked  map[string][]float64 // file key -> where its speech was read for that
+	lost   map[string]int64     // file key -> bytes of the reads for that which failed
 	tried  map[string]linesTry  // result key -> its last job
 	own    map[string]*ownLines // result key -> judgement of an own subtitle (nil: none on disk)
 	videos map[string][2]int    // torrent subtitle -> its video and whether it is a forced one
@@ -122,7 +123,7 @@ type linesKeeper struct {
 }
 
 func newLinesKeeper() *linesKeeper {
-	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, heard: map[string]heardTry{}, asked: map[string][]float64{},
+	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, heard: map[string]heardTry{}, asked: map[string][]float64{}, lost: map[string]int64{},
 		tried: map[string]linesTry{}, own: map[string]*ownLines{}, videos: map[string][2]int{}, fills: map[string]*lineFill{},
 		words: map[string]bool{}, sem: make(chan struct{}, 1), poll: time.Second}
 }

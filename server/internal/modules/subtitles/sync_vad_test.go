@@ -2,12 +2,20 @@ package subtitles
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -169,4 +177,53 @@ func TestCappedURL(t *testing.T) {
 	if took := time.Since(start); took < 400*time.Millisecond || len(got) < 3<<20 || used() > 4<<20+64<<10 {
 		t.Fatalf("%d bytes in %s (used %d)", len(got), took, used())
 	}
+}
+
+// A window at the very start of a file is read whole; one whose source stops sending says what stopped it.
+func TestShortSpeechWindowSaysWhy(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	mkv := filepath.Join(t.TempDir(), "f.mkv")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:d=90:r=24",
+		"-f", "lavfi", "-i", "sine=frequency=300:duration=90", "-vf", "noise=alls=60:allf=t", "-c:v", "mpeg4", "-q:v", "4",
+		"-c:a", "aac", mkv).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+	data, err := os.ReadFile(mkv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stall atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		from := 0
+		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from)
+		if ends := len(data) / 10; stall.Load() && from < ends { // the index at the end still comes
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(data)-1, len(data)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)-from))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[from:ends])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		http.ServeContent(w, r, "f.mkv", time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+	p, err := probeMedia(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.OwnSub = -1
+	if w, err := ffmpegSyncWindow(context.Background(), srv.URL, p, 0, 60); err != nil || len(w.Speech) < 5900 {
+		t.Fatalf("at 0 s: %d frames, %v", len(w.Speech), err)
+	}
+	stall.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	w, err := ffmpegSyncWindow(ctx, srv.URL, p, 0, 60)
+	if err == nil || !strings.Contains(err.Error(), "s of 60 read") || !strings.Contains(err.Error(), "ffmpeg:") || w.Read < int64(len(data)/20) {
+		t.Fatalf("stalled: %d bytes, %v", w.Read, err)
+	}
+	t.Log(err)
 }

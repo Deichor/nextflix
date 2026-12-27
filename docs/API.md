@@ -661,7 +661,7 @@ used up, listed after the other items of its language; `ai_from`: the language a
 |---|---|
 | `yes` | they do: `proven`, a proven `replaced`, the file's own subtitle that passed the check (`original` as it is, `proven` when it had to be moved), or a Turkish translation of an English subtitle placed the same way |
 | `part` | the lines are placed the same way, but the file's own times are not confirmed everywhere: the speech reached only a part of them, or its tracks contradict each other in a stretch. Every line stays where it is if more is confirmed |
-| `checking` | the proof runs or waits (for speech, for its turn), the timing by the speech can still improve, or it would be `part` and the speech of the playing file can still confirm more |
+| `checking` | the proof runs or waits (for speech, for its turn), the timing by the speech can still improve, it would be `part` and the speech of the playing file can still confirm more, or the lines shown were placed by an older version and are being made again (never the state `proven` on a complete answer) |
 | `no` | the proof ended and could not prove this subtitle on this file |
 | absent | not covered: no file named, not Turkish, only the foreign parts, an AI translation of a subtitle that is not proven on the file, an OpenSubtitles hash match |
 

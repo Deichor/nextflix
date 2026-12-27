@@ -3,6 +3,7 @@ package subtitles
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"math"
 	"slices"
@@ -39,6 +40,9 @@ const (
 	heardOuter   = 0.2  // the outer half of the first and the last stretch
 	heardSpan    = 0.5  // of the film's dialogue, for a part worth looking at
 	heardCover   = 0.9  // of its lines, for a base that can be used
+
+	heardRow       = 3                  // reads that fail in a row end a round
+	heardReadsMost = 3 * syncMaxWindows // reads of a file, also when most say nothing
 )
 
 // heardPart is what the speech of a stretch says about the lines in it.
@@ -375,19 +379,33 @@ func (y *syncer) readHearing(ctx context.Context, hash string, index int, f *lin
 	return false
 }
 
-// hearFile is readHearing's job: it returns the stretches it read. No place is asked twice, whatever came back.
+// hearFile is readHearing's job: it returns the stretches it read. No place is read twice, whatever came back. One that
+// cannot be read is asked once more when another could be (a source that just started is slow), and again later.
 func (y *syncer) hearFile(ctx context.Context, hash string, index int, starts []float64) (n int, err error) {
 	fk := syncFileKey(hash, index)
 	st, release := y.refState(fk)
 	defer release()
 	began, bytes := time.Now(), int64(0)
+	var failed, open []float64 // places without an answer, those of them to be asked again
+	row := 0
 	defer func() {
 		if n > 0 {
 			log.Printf("subtitles: speech of %s:%d for its base: %d more stretches, %d MB read in %s", hash[:8], index, n, bytes>>20,
 				time.Since(began).Round(100*time.Millisecond))
 		}
+		if len(failed) == 0 {
+			return
+		}
+		y.askSpeech(fk, func(asked []float64) []float64 {
+			return slices.DeleteFunc(asked, func(at float64) bool { return slices.Contains(failed, at) })
+		})
+		if ctx.Err() == nil {
+			y.mu.Lock()
+			y.failed[heardFailed(fk)] = time.Now()
+			y.mu.Unlock()
+		}
 	}()
-	for n < syncMaxWindows {
+	for {
 		if err := ctx.Err(); err != nil {
 			return n, err
 		}
@@ -403,35 +421,39 @@ func (y *syncer) hearFile(ctx context.Context, hash string, index int, starts []
 			return n, nil
 		}
 		speech := y.speechOf(hash, index, r)
-		had := slices.Clone(r.Speech)
-		for _, w := range r.Windows {
-			if w.Kind == "audio" {
-				had = append(had, w)
+		asked, had := y.askSpeech(fk, nil), 0
+		reads := max(len(asked), len(r.Speech))
+		for _, w := range slices.Concat(r.Speech, r.Windows) {
+			if w.Kind != "audio" {
+				continue
+			}
+			asked = append(asked, w.Start)
+			if tells(starts, w) {
+				had++
 			}
 		}
-		asked := y.askedSpeech(fk)
-		for _, w := range had {
-			asked = append(asked, w.Start)
-		}
-		plan := slices.DeleteFunc(hearingPlan(starts, speech, r.Probe.Duration, hearingCount(limit)), func(at float64) bool {
+		near := func(at float64) bool {
 			return slices.ContainsFunc(asked, func(t float64) bool { return math.Abs(t-at) < syncWindowLen/2 })
-		})
+		}
+		plan := slices.DeleteFunc(hearingPlan(starts, speech, r.Probe.Duration, hearingCount(limit)), near)
 		h := hearBase(starts, speech)
-		if len(plan) == 0 && h.ok && heardShare(starts, h.part) >= heardCover || len(had) >= limit ||
-			r.bytesRead()+int64(r.Probe.Bitrate*syncWindowLen)+syncWindowExtra > syncByteBudget {
+		if len(plan) == 0 && len(open) == 0 && h.ok && heardShare(starts, h.part) >= heardCover || had >= syncMaxWindows || reads >= heardReadsMost ||
+			r.bytesRead()+y.lostBytes(fk, 0)+int64(r.Probe.Bitrate*syncWindowLen)+syncWindowExtra > syncByteBudget {
 			return n, nil
 		}
 		at := 0.0
-		if len(plan) > 0 {
+		if len(open) > 0 {
+			at, open = open[0], open[1:]
+		} else if len(plan) > 0 {
 			at = plan[0]
 		} else if more, ok := hearMore(starts, speech, asked, r.Probe.Duration, h); ok {
 			at = more
 		} else {
 			return n, nil
 		}
-		rctx := ctx
+		rctx := context.WithValue(ctx, patientReadKey{}, true)
 		if limit < syncMinWindows {
-			rctx = context.WithValue(ctx, spareReadKey{}, hash)
+			rctx = context.WithValue(rctx, spareReadKey{}, hash)
 		}
 		if !y.waitLine(rctx, hash) {
 			return n, ctx.Err()
@@ -448,14 +470,22 @@ func (y *syncer) hearFile(ctx context.Context, hash string, index int, starts []
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		y.askSpeech(fk, at)
+		y.askSpeech(fk, func(asked []float64) []float64 { return append(asked, at) })
 		if err != nil {
+			y.lostBytes(fk, w.Read)
 			log.Printf("subtitles: speech of %s:%d for its base: %v", hash[:8], index, err)
-			y.mu.Lock()
-			y.failed[heardFailed(fk)] = time.Now()
-			y.mu.Unlock()
-			return n, nil
+			if row++; !slices.Contains(failed, at) {
+				failed = append(failed, at)
+			}
+			if row >= heardRow || errors.Is(err, errFilePlays) {
+				return n, nil
+			}
+			continue
 		}
+		if row = 0; n == 0 {
+			open = slices.Clone(failed)
+		}
+		failed = slices.DeleteFunc(failed, func(t float64) bool { return t == at })
 		st.mu.Lock()
 		kept := y.loadRef(fk, st)
 		if kept {
@@ -469,23 +499,40 @@ func (y *syncer) hearFile(ctx context.Context, hash string, index int, starts []
 		}
 		n, bytes = n+1, bytes+w.Read
 	}
-	return n, nil
+}
+
+// lostBytes is what the failed reads of a file's speech took, with more added: it counts against syncByteBudget too.
+func (y *syncer) lostBytes(fk string, more int64) int64 {
+	y.lines.mu.Lock()
+	defer y.lines.mu.Unlock()
+	if more > 0 {
+		if len(y.lines.lost) > 1000 {
+			clear(y.lines.lost)
+		}
+		y.lines.lost[fk] += more
+	}
+	return y.lines.lost[fk]
+}
+
+// tells reports whether a stretch says anything about the lines: it has some, and speech.
+func tells(starts []float64, w refWindow) bool {
+	p, ok := hearLines(starts, w)
+	return ok && slices.Max(p.curve) > 0
 }
 
 // heardFailed is the key of a file whose speech could not be read for its base.
 func heardFailed(fk string) string { return fk + "|heard" }
 
-func (y *syncer) askedSpeech(fk string) []float64 {
+// askSpeech is where the speech of a file was asked for its base, after change (nil: none).
+func (y *syncer) askSpeech(fk string, change func([]float64) []float64) []float64 {
 	y.lines.mu.Lock()
 	defer y.lines.mu.Unlock()
-	return slices.Clone(y.lines.asked[fk])
-}
-
-func (y *syncer) askSpeech(fk string, at float64) {
-	y.lines.mu.Lock()
-	defer y.lines.mu.Unlock()
-	if len(y.lines.asked) > 1000 {
-		clear(y.lines.asked)
+	asked := slices.Clone(y.lines.asked[fk])
+	if change != nil {
+		if asked = change(asked); len(y.lines.asked) > 1000 {
+			clear(y.lines.asked)
+		}
+		y.lines.asked[fk] = slices.Clone(asked)
 	}
-	y.lines.asked[fk] = append(y.lines.asked[fk], at)
+	return asked
 }
