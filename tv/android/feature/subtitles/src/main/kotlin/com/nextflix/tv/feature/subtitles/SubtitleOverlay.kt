@@ -79,6 +79,7 @@ private const val SCRIM_HOLD_MS = 1500L
  * - Cue text keeps <i>, <b>, <u> only; line breaks kept. Nothing else is interpreted as markup.
  * - [sample]: shown while no cue does (live preview of the appearance panel); [endInset] keeps the text clear of
  *   a panel on the right meanwhile.
+ * - [track]: the subtitle's id; [proven]: [cues] are its proven lines, taken over without a jump ([CueFeed]).
  *
  * Fills its parent (the player's video area).
  */
@@ -92,19 +93,22 @@ fun SubtitleOverlay(
     raised: Boolean = false,
     sample: String? = null,
     endInset: Dp = 0.dp,
+    track: String? = null,
+    proven: Boolean = false,
 ) {
     val currentPosition by rememberUpdatedState(position)
     var shown by remember { mutableStateOf(emptyList<Cue>()) }
-    LaunchedEffect(cues, delaySeconds) {
+    val feed = remember { CueFeed() }
+    LaunchedEffect(track, cues, proven, delaySeconds) {
         if (cues.isEmpty()) {
             shown = emptyList()
             return@LaunchedEffect
         }
         while (true) {
             val t = currentPosition() - delaySeconds
-            val now = CueLookup.active(cues, t)
+            val (list, now) = feed.at(track, cues, proven, t)
             if (now != shown) shown = now
-            delay(CueLookup.checkDelayMs(cues, t))
+            delay(CueLookup.checkDelayMs(list, t))
         }
     }
 

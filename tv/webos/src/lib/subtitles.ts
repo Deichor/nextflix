@@ -1,6 +1,6 @@
 import { getJson, request } from './http';
 import { intlLocale, type Locale } from './i18n';
-import { SYNC_NONE, syncValue } from '../player/subsLog';
+import { SYNC_NONE, provenValue, syncValue } from '../player/subsLog';
 import { finalCues } from '../player/playRules';
 import { normLang, type SubtitleItem } from './subtitlePick';
 
@@ -164,13 +164,13 @@ export interface Cue {
 
 // Parsed subtitle files with final timing, least recently used first (a few files only: they can be large).
 // Kept for a while only: the server may time a subtitle again later (a reopen then sees it).
-const cueCache = new Map<string, { cues: Cue[]; sync: string; at: number }>();
+const cueCache = new Map<string, { cues: Cue[]; sync: string; proven?: string; at: number }>();
 const CUE_CACHE_MAX = 5;
 const CUE_CACHE_TTL_MS = 10 * 60 * 1000;
 
-function rememberCues(id: string, cues: Cue[], sync: string) {
+function rememberCues(id: string, f: CueFile) {
   cueCache.delete(id);
-  cueCache.set(id, { cues, sync, at: Date.now() });
+  cueCache.set(id, { cues: f.cues, sync: f.sync, proven: f.proven, at: Date.now() });
   while (cueCache.size > CUE_CACHE_MAX) cueCache.delete(cueCache.keys().next().value as string);
 }
 
@@ -196,6 +196,8 @@ export interface CueFile {
   partial: boolean;
   /** X-Subtitle-Sync for the playback log ("hidden" when the browser hides it, see subsLog.ts) */
   sync: string;
+  /** X-Subtitle-Proven (see provenState), undefined without the header */
+  proven?: string;
   /** AI translation: the lines at the position are still being translated */
   translating?: boolean;
   /** No cues because of a server or network error (often over in seconds), not a missing file; 'ai': the AI
@@ -209,21 +211,22 @@ export function fetchCueFile(id: string, at?: number): Promise<CueFile> {
   if (hit && Date.now() - hit.at < CUE_CACHE_TTL_MS) {
     // Most recently used goes last
     cueCache.set(id, hit);
-    return Promise.resolve({ cues: hit.cues, partial: false, sync: hit.sync });
+    return Promise.resolve({ cues: hit.cues, partial: false, sync: hit.sync, proven: hit.proven });
   }
   const t = at !== undefined && at > 0 ? `&t=${Math.floor(at)}` : '';
   const req = request(`/api/subtitles/file?id=${encodeURIComponent(id)}${t}`)
     .then(async res => {
       const sync = syncValue(res.headers.get('X-Subtitle-Sync'), res.type === 'cors');
       const text = res.ok ? await res.text() : '';
-      const f: CueFile = { cues: parseVtt(text), partial: text.indexOf(PARTIAL_NOTE) >= 0, sync, translating: text.indexOf(AI_NOTE) >= 0 };
+      const proven = provenValue(res.headers.get('X-Subtitle-Proven'));
+      const f: CueFile = { cues: parseVtt(text), partial: text.indexOf(PARTIAL_NOTE) >= 0, sync, proven, translating: text.indexOf(AI_NOTE) >= 0 };
       if (res.status >= 500) f.failed = 'error';
       if (!res.ok && (await res.json().catch(() => null) as { ai?: boolean } | null)?.ai) f.failed = 'ai';
       return f;
     })
     .catch((): CueFile => ({ cues: [], partial: false, sync: SYNC_NONE, failed: 'error' }));
   req.then(f => {
-    if (f.cues.length > 0 && finalCues(f)) rememberCues(id, f.cues, f.sync);
+    if (f.cues.length > 0 && finalCues(f)) rememberCues(id, f);
   });
   return req;
 }

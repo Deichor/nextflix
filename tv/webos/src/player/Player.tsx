@@ -307,7 +307,9 @@ export default function Player({ req, onClose }: { req: PlayRequest; onClose: ()
 
       {playable && ((s.subId && s.cues.length > 0) || styling) && (
         <SubtitleOverlay
+          track={s.subId}
           cues={s.subId ? s.cues : []}
+          proven={s.subProven === 'yes'}
           time={subtitleTime}
           raised={!!controls && !styling}
           sample={styling ? t('subStyle.sample') : undefined}
@@ -534,6 +536,7 @@ export default function Player({ req, onClose }: { req: PlayRequest; onClose: ()
           originalLang={m.original_language}
           subtitles={s.subs}
           subtitleId={s.subId}
+          notVerified={s.subProven === 'no'}
           onSubtitle={id => engine?.setSubtitle(id)}
           subDelay={s.subDelay}
           onSubDelay={d => engine?.setSubDelay(d) ?? 0}

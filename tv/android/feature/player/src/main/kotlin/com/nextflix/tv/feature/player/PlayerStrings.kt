@@ -30,6 +30,7 @@ internal interface PlayerStrings {
     val subAltRow: String
     val subAltSwitching: String
     val subAi: String
+    val subNotVerified: String
     val aiTranslating: String
     val aiUnavailable: String
     val nextEpisode: String
@@ -72,6 +73,7 @@ private object PlayerEn : PlayerStrings {
     override val subAltRow = "English (another version) – switch"
     override val subAltSwitching = "Switching…"
     override val subAi = "AI translation"
+    override val subNotVerified = "Not verified"
     override val aiTranslating = "Translating subtitles with AI..."
     override val aiUnavailable = "AI translation unavailable"
     override val nextEpisode = "Next episode"
@@ -134,6 +136,7 @@ private object PlayerTr : PlayerStrings {
     override val subAltRow = "Türkçe (başka sürümde) – geçiş yap"
     override val subAltSwitching = "Geçiliyor…"
     override val subAi = "AI çevirisi"
+    override val subNotVerified = "Doğrulanmadı"
     override val aiTranslating = "Altyazı AI ile çevriliyor..."
     override val aiUnavailable = "AI çeviri kullanılamıyor"
     override val nextEpisode = "Sonraki bölüm"

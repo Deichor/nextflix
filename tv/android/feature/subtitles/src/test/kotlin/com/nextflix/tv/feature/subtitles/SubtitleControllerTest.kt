@@ -463,4 +463,54 @@ class SubtitleControllerTest {
         assertEquals("en1", c.state.value.selectedId)
         assertEquals(SubtitleChoice.Language("en"), backend.saved)
     }
+
+    @Test
+    fun provenLinesEndTheAsking() = runTest {
+        val backend = FakeBackend().apply {
+            lists.add(listOf(sub("tr1", "tr")))
+            files["tr1"] = ArrayDeque(
+                listOf(
+                    file("bir", partial = true, sync = "live").copy(proven = "checking"),
+                    file("bir", "iki", sync = "proven").copy(proven = "yes"),
+                ),
+            )
+        }
+        val logs = ArrayList<Pair<String, Map<String, Any>>>()
+        val c = controller(backend, logs)
+        c.start(trQuery, "en")
+        runCurrent()
+        assertEquals("checking", c.state.value.proven)
+        advanceTimeBy(SubtitleRepository.LIVE_CUES_POLL_MS + 1)
+        assertEquals("yes", c.state.value.proven)
+        assertEquals(2, c.state.value.cues.size)
+        assertEquals(listOf("checking", "yes"), logs.map { it.second["proven"] })
+        advanceTimeBy(SubtitleRepository.PROVISIONAL_CUES_POLL_MS * 5)
+        assertEquals(2, backend.cueCalls.size)
+    }
+
+    @Test
+    fun theProofFollowsTheChosenSubtitle() = runTest {
+        val backend = FakeBackend().apply {
+            lists.add(listOf(sub("tr1", "tr"), sub("tr2", "tr"), sub("en1", "en")))
+            files["tr1"] = ArrayDeque(listOf(file("bir", sync = "poor").copy(proven = "no")))
+            files["tr2"] = ArrayDeque(listOf(file("iki", sync = "proven").copy(proven = "yes")))
+            files["en1"] = ArrayDeque(listOf(file("one")))
+        }
+        val c = controller(backend)
+        c.start(trQuery, "en")
+        runCurrent()
+        assertEquals("tr1" to "no", c.state.value.selectedId to c.state.value.proven)
+        c.select("tr2")
+        assertEquals("", c.state.value.proven)
+        runCurrent()
+        assertEquals("yes", c.state.value.proven)
+        c.select("en1")
+        runCurrent()
+        assertEquals("", c.state.value.proven)
+        c.select("tr1")
+        runCurrent()
+        assertEquals("no", c.state.value.proven)
+        c.select(null)
+        assertEquals("", c.state.value.proven)
+    }
 }

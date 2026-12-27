@@ -18,6 +18,8 @@ interface AudioSubtitlePanelProps {
   /** null while the list is loading; undefined when subtitles are not available for this file */
   subtitles: SubtitleItem[] | null | undefined;
   subtitleId: string | null;
+  /** The chosen subtitle's lines could not be proven on this file: its row says so */
+  notVerified?: boolean;
   /** Subtitles whose file could not be loaded this session (greyed) */
   failedSubtitles?: ReadonlySet<string>;
   onSubtitle: (id: string | null) => void;
@@ -129,7 +131,7 @@ function SwitchRow({
 // Netflix-style "Audio & Subtitles" panel: two columns, red check on the active row,
 // arrow keys move inside / between the columns, Esc or a click outside closes it.
 export default function AudioSubtitlePanel({
-  open, onClose, anchorRef, audioTracks, audio, onAudio, originalLang, subtitles, subtitleId, failedSubtitles, onSubtitle, delay, onDelay, subAlt, sheet = false, upscale,
+  open, onClose, anchorRef, audioTracks, audio, onAudio, originalLang, subtitles, subtitleId, notVerified, failedSubtitles, onSubtitle, delay, onDelay, subAlt, sheet = false, upscale,
 }: AudioSubtitlePanelProps) {
   const t = useT();
   const f = useFormat();
@@ -363,6 +365,7 @@ export default function AudioSubtitlePanel({
                   <span className="block truncate text-xs font-normal text-[#8c8c8c] md:text-sm">
                     {[
                       s.source === 'ai' ? t('player.subAiFrom', { lang: languageName(locale, normLang(s.ai_from || '')) }) : sourceLabel(t, s.source),
+                      notVerified && s.id === subtitleId ? t('player.subNotVerified') : '',
                       s.release,
                     ].filter(Boolean).join(' · ')}
                   </span>
@@ -425,7 +428,10 @@ export default function AudioSubtitlePanel({
                 const name = normLang(s.language) ? languageName(locale, code) : s.label || s.language;
                 return (
                   <Row key={code} col="subs" active={activeLang === code} onClick={() => onSubtitle(s.id)}>
-                    <span className="block truncate">{name}</span>
+                    <span className="block truncate">
+                      {name}
+                      {!!notVerified && activeLang === code && <span className="ml-1.5 text-sm font-normal text-[#8c8c8c]">{t('player.subNotVerified')}</span>}
+                    </span>
                   </Row>
                 );
               })}

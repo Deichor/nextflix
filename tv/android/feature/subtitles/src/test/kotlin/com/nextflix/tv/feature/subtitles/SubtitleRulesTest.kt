@@ -183,4 +183,32 @@ class SubtitleRulesTest {
         assertEquals("−0,5", SubtitleRules.delayText(-0.5, AppLanguage.Tr))
         assertEquals("0.0", SubtitleRules.delayText(0.0, AppLanguage.En))
     }
+
+    @Test
+    fun provenIsFinalYesAndNoEndTheAskingCheckingGoesOn() {
+        assertTrue(SubtitleRules.finalCues(false, "proven"))
+        assertFalse(SubtitleRules.finalCues(true, "proven"))
+        assertNull(SubtitleRules.pollMs(false, "proven", proven = "yes"))
+        // Judged by the proof job, whatever the timing says
+        for (sync in listOf("live", "pending", "poor", "synced", "-")) {
+            for (proven in listOf("yes", "no")) {
+                assertNull("$sync $proven", SubtitleRules.pollMs(false, sync, proven = proven))
+                assertEquals(SubtitleRepository.LIVE_CUES_POLL_MS, SubtitleRules.pollMs(true, sync, proven = proven))
+            }
+            assertEquals(SubtitleRepository.PROVISIONAL_CUES_POLL_MS, SubtitleRules.pollMs(false, sync, proven = "checking"))
+        }
+        // An unknown value: the timing alone counts
+        assertTrue(SubtitleRules.finalCues(false, "synced", "maybe"))
+        assertFalse(SubtitleRules.finalCues(false, "live", "maybe"))
+    }
+
+    @Test
+    fun provenStateIsWhatTheMenuAndTheSwitchGoBy() {
+        assertEquals("no", SubtitleRules.provenState("poor", "no"))
+        assertEquals("yes", SubtitleRules.provenState("replaced", "yes"))
+        assertEquals("checking", SubtitleRules.provenState("live", "checking"))
+        assertEquals("yes", SubtitleRules.provenState("proven", ""))
+        assertEquals("", SubtitleRules.provenState("synced", ""))
+        assertEquals("", SubtitleRules.provenState("synced", "maybe"))
+    }
 }

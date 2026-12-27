@@ -307,6 +307,7 @@ export const en = {
   'player.subQuotaNoOther': 'OpenSubtitles daily download limit reached and no other source has {lang} subtitles · resets at {time}',
   'player.subQuotaHint': 'Daily download limit reached · more after signing in',
   'player.subFailedHint': 'Could not be loaded',
+  'player.subNotVerified': 'Not verified',
   'player.subtitlesHi': 'SDH',
   'player.subtitlesForced': 'Forced',
   'player.subSourceTorrent': 'From the torrent',

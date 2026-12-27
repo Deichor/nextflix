@@ -26,7 +26,8 @@ export interface ShownCues {
 
 // A new list (a live track reloading, another track) is looked up at the last known time until
 // the next frame does it at the current one: no blank frame, and never the old list's lines.
-export function shownCues(active: ShownCues | null, cues: Cue[]): Cue[] {
+// proven: the same subtitle's proven lines, the lines on screen stay until that frame (cueSwitch.ts).
+export function shownCues(active: ShownCues | null, cues: Cue[], proven = false): Cue[] {
   if (!active || cues.length === 0) return [];
-  return active.cues === cues ? active.shown : activeCues(cues, active.t);
+  return active.cues === cues || proven ? active.shown : activeCues(cues, active.t);
 }

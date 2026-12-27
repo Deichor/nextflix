@@ -90,7 +90,7 @@ import { attachStream, detachStream, fedFetching, fedStoppedByPause, setFeedNote
 import {
   DELAY_SETTLE_MS, DelayLog, idHash, logToken, noneFields, subsChange, subsFields, type SubsFields, type SubsShown, type SubsWhy,
 } from '@/features/watch/subsLog';
-import { LIVE_CUES_POLL_MS, PROVISIONAL_CUES_POLL_MS, cuePollMs } from '@/features/watch/cuePoll';
+import { LIVE_CUES_POLL_MS, PROVISIONAL_CUES_POLL_MS, cuePollMs, provenState } from '@/features/watch/cuePoll';
 import upscaleCss from '@/features/watch/components/upscale.module.css';
 import { useHomeScreenHint, useMobileFullscreen, useNoBounce, useTouchUi, useViewportFitCover, useWakeLock } from '@/features/watch/mobile';
 import mobileCss from '@/features/watch/components/mobilePlayer.module.css';
@@ -1743,6 +1743,8 @@ function PlayerCore({
   const [subs, setSubs] = useState<SubtitleItem[] | null>(null);
   const [subId, setSubId] = useState<string | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
+  // Whether the chosen subtitle's lines are proven on this file (its last answer)
+  const [subProven, setSubProven] = useState<ReturnType<typeof provenState>>('');
   const [subDelay, setSubDelay] = useState(0);
   // Subtitle size from Settings (localStorage; the player only renders on the client, after a click)
   const [subScale] = useState(() => {
@@ -2196,7 +2198,7 @@ function PlayerCore({
   // moves near what the viewer sees at once
   const noteSubs = useCallback((id: string, f: SubtitleFile) => {
     const prev = subShownRef.current;
-    const next: SubsShown = { id, cues: f.cues, partial: f.partial, sync: f.sync };
+    const next: SubsShown = { id, cues: f.cues, partial: f.partial, sync: f.sync, proven: f.proven };
     const change = subsChange(prev, next, Date.now() - subLoggedAtRef.current, filePosRef.current - delayLog().current);
     if (!change.log) return;
     subShownRef.current = next;
@@ -2451,6 +2453,7 @@ function PlayerCore({
   if (cuesFor !== subId) {
     setCuesFor(subId);
     if (cues.length > 0) setCues([]);
+    setSubProven('');
   }
   useEffect(() => {
     if (!subId) {
@@ -2503,6 +2506,7 @@ function PlayerCore({
         setAiTranslating(!!f.translating);
         // The overlay looks the cue up again in the new list; the delay stays
         if (f.cues.length > 0 || !f.partial) setCues(f.cues);
+        setSubProven(provenState(f));
         const wait = cuePollMs(f, Date.now() - on.at);
         if (wait !== null) timer = setTimeout(() => load(!f.partial), wait);
       });
@@ -3738,7 +3742,7 @@ function PlayerCore({
       {/* Subtitles are drawn here (the stream restarts with offsets, so native tracks would drift);
           not before /seekpoint said where the stream starts (they could run up to a keyframe interval early) */}
       {playable && pictureShown && !catchingUp && startPoint.exact && !!subId && cues.length > 0 && (
-        <SubtitleOverlay videoRef={videoRef} offsetRef={offsetRef} cues={cues} delay={subDelay} raised={controlsVisible} scale={subScale} layout={subLayout} />
+        <SubtitleOverlay videoRef={videoRef} offsetRef={offsetRef} track={subId} cues={cues} proven={subProven === 'yes'} delay={subDelay} raised={controlsVisible} scale={subScale} layout={subLayout} />
       )}
 
       {playable && <PauseScreen meta={meta} title={title} shown={pauseScreen} />}
@@ -4090,6 +4094,7 @@ function PlayerCore({
           originalLang={meta?.original_language}
           subtitles={meta?.tmdb_id ? subs : []}
           subtitleId={subId}
+          notVerified={subProven === 'no'}
           failedSubtitles={failedSubs}
           onSubtitle={chooseSubtitle}
           delay={subDelay}

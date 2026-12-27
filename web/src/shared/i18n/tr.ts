@@ -293,6 +293,7 @@ export const tr: Messages = {
   'player.subQuotaNoOther': 'OpenSubtitles günlük indirme hakkı doldu ve başka kaynakta {lang} altyazı yok · hak saat {time} itibarıyla yenilenir',
   'player.subQuotaHint': 'Günlük indirme hakkı doldu · giriş yapınca hak artar',
   'player.subFailedHint': 'Yüklenemedi',
+  'player.subNotVerified': 'Doğrulanmadı',
   'player.subtitlesHi': 'İşitme engelli',
   'player.subtitlesForced': 'Zorunlu',
   'player.subSourceTorrent': "Torrent'in içinden",

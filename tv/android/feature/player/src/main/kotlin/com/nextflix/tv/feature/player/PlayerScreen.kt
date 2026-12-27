@@ -44,6 +44,7 @@ import com.nextflix.tv.core.ui.focus.repeatCount
 import com.nextflix.tv.core.ui.focus.tryFocus
 import com.nextflix.tv.feature.subtitles.Cue
 import com.nextflix.tv.feature.subtitles.SubtitleOverlay
+import com.nextflix.tv.feature.subtitles.SubtitleRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -334,6 +335,8 @@ private fun PlayerContent(engine: PlayerEngine, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                     delaySeconds = subs.delaySeconds,
                     raised = controls,
+                    track = subs.selectedId,
+                    proven = subs.proven == SubtitleRules.PROVEN_YES,
                 )
             }
         }

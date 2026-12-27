@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DELAY_SETTLE_MS, DelayLog, NEAR_AFTER_S, SUBS_MOVE_LOG_MS, cueShift, cueSpan, idHash, logToken, noneFields, subsChange, subsFields, syncValue,
+  DELAY_SETTLE_MS, DelayLog, NEAR_AFTER_S, SUBS_MOVE_LOG_MS, cueShift, cueSpan, idHash, logToken, noneFields, provenValue, subsChange, subsFields, syncValue,
 } from './subsLog.ts';
 
 const cue = (start, text) => ({ start, end: start + 2, text });
@@ -167,7 +167,7 @@ test('subsFields: the subs event fields', () => {
   const shown = { id: item.id, cues: [cue(12.34, 'a'), cue(2560.04, 'b')], partial: true, sync: 'pending' };
   assert.deepEqual(subsFields(item, shown, 'open', 0), {
     id: idHash(item.id), cues: 2, partial: true, lang: 'tr', provider: 'turkcealtyazi',
-    name: 'Show_S02E10_HDTV_x264-LOL', sync: 'pending', why: 'open', first: 12.3, last: 2560, subdelay: 0,
+    name: 'Show_S02E10_HDTV_x264-LOL', sync: 'pending', proven: undefined, why: 'open', first: 12.3, last: 2560, subdelay: 0,
     shift: undefined, moved: undefined, mfrom: undefined, mto: undefined, mshift: undefined, mmax: undefined,
     near: undefined, here: undefined,
   });
@@ -230,4 +230,24 @@ test('DelayLog: a new file resets the baseline, a pending change of the old one 
   assert.equal(d.reset(0, 600), null);
   d.change(1, 1000);
   assert.deepEqual(d.take(1000 + DELAY_SETTLE_MS), { subdelay: 1, from: 0 });
+});
+
+test('provenValue: the raw header, nothing without one', () => {
+  assert.equal(provenValue(null), undefined);
+  assert.equal(provenValue(' '), undefined);
+  assert.equal(provenValue(' yes '), 'yes');
+  assert.equal(provenValue('no'), 'no');
+});
+
+test('subs events carry proven and stay within 16 fields', () => {
+  const a = { id: 'a', cues: cues(0, 100), partial: true, sync: 'live', proven: 'checking' };
+  // The same cues, judged
+  assert.deepEqual(subsChange(a, { ...a, proven: 'no' }), { log: true });
+  assert.equal(subsChange(a, { ...a }).log, false);
+  const next = { id: 'a', cues: retimed(10, 30, -1.4), partial: false, sync: 'proven', proven: 'yes' };
+  const ch = subsChange(a, next, 1000, 161);
+  const f = subsFields(undefined, next, 'poll', 0, ch.moves);
+  const sent = Object.keys(f).filter(k => f[k] !== undefined);
+  assert.equal(sent.length, 16);
+  assert.deepEqual([f.sync, f.proven, f.mshift, f.here, f.shift], ['proven', 'yes', -1.4, -1.4, undefined]);
 });

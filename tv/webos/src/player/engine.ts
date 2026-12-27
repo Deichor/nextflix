@@ -26,7 +26,7 @@ import { isWebOS } from '../lib/webos';
 import { checkNet, type NetState } from '../lib/netStatus';
 import {
   AI_OFF_RETRY_MS, LIVE_CUES_POLL_MS, PROVISIONAL_CUES_POLL_MS, canSeek, cueAnswer, cuePollMs, cueTranslating, handoverPlan, keepsLowerCap,
-  lowerCap, openStart, progressToSave, subtitleRetryMs,
+  lowerCap, openStart, progressToSave, provenState, subtitleRetryMs,
 } from './playRules';
 import {
   DELAY_SETTLE_MS, DelayLog, idHash, logToken, noneFields, subsChange, subsFields, type SubsFields, type SubsShown, type SubsWhy,
@@ -102,6 +102,8 @@ export interface PlayerState {
   subs: SubtitleItem[] | null;
   subId: string | null;
   cues: Cue[];
+  /** Whether the chosen subtitle's lines are proven on this file (its last answer) */
+  subProven: ReturnType<typeof provenState>;
   /** Seconds the subtitles are shown later (negative: earlier), for the playing file */
   subDelay: number;
   toast: MessageKey | '';
@@ -366,6 +368,7 @@ export class PlayerEngine {
       subs: null,
       subId: null,
       cues: [],
+      subProven: '',
       subDelay: 0,
       toast: '',
       countdown: null,
@@ -694,7 +697,7 @@ export class PlayerEngine {
     this.set({
       phase: 'ready', error: null, unreleased: null, fatal: null, ended: false, buffering: true, reconnecting: false,
       status: 'player.connecting', duration: 0, position: startAt, audioTracks: [], audio: 0,
-      quality: qualityOf(null, src), audioBadge: '', subs: null, subId: null, cues: [], subDelay, debrid: !!src.debrid, cinema: !!src.cinema,
+      quality: qualityOf(null, src), audioBadge: '', subs: null, subId: null, cues: [], subProven: '', subDelay, debrid: !!src.debrid, cinema: !!src.cinema,
     });
 
     // TorrServer may have dropped a saved torrent since
@@ -1852,8 +1855,8 @@ export class PlayerEngine {
     // Answers of an earlier apply (even of the same subtitle) are dropped: one poll loop at a time
     const gen = ++this.subGen;
     // The shown one again (a spliced-in file's list picked it too): its cues stay until the next answer
-    const cues = id && id === this.state.subId ? this.state.cues : [];
-    this.set({ subId: id, cues, aiTranslating: false });
+    const same = !!id && id === this.state.subId;
+    this.set({ subId: id, cues: same ? this.state.cues : [], subProven: same ? this.state.subProven : '', aiTranslating: false });
     if (!id) return;
     const session = this.session;
     // Untimed answers are asked for sooner in the first minutes after it was put on (cuePollMs)
@@ -1910,7 +1913,7 @@ export class PlayerEngine {
       loads++;
       // Logged when it starts, and when an answer moved, replaced or finished the cues (not when a live track grew);
       // moves near what the viewer sees at once
-      const next: SubsShown = { id, cues: f.cues, partial: f.partial, sync: f.sync };
+      const next: SubsShown = { id, cues: f.cues, partial: f.partial, sync: f.sync, proven: f.proven };
       const change = subsChange(logged, next, Date.now() - loggedAt, this.subtitleTime());
       if (change.log) {
         this.plog?.note('subs', subsFields(this.subItem(id), next, logged ? 'poll' : why, this.state.subDelay, change.moves));
@@ -1918,7 +1921,8 @@ export class PlayerEngine {
         loggedAt = Date.now();
       }
       // The overlay looks the cue up again in the new list; the delay stays
-      if (f.cues.length > 0 || !f.partial) this.set({ cues: f.cues });
+      const subProven = provenState(f);
+      this.set(f.cues.length > 0 || !f.partial ? { cues: f.cues, subProven } : { subProven });
       const wait = cuePollMs(f, Date.now() - shownAt);
       if (wait !== null) this.cueTimer = setTimeout(f.partial ? load : whilePlaying, wait);
     });
