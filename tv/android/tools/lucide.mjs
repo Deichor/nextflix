@@ -7,7 +7,7 @@ const ICONS = [
   'chevron-left', 'chevron-right', 'chevron-up', 'chevron-down', 'chevrons-right', 'arrow-left', 'arrow-big-up',
   'delete', 'mic', 'rotate-ccw', 'rotate-cw', 'skip-forward', 'thumbs-up', 'thumbs-down', 'heart', 'circle-alert',
   'calendar-clock', 'clapperboard', 'message-square', 'type', 'zap', 'captions', 'languages', 'volume-2', 'server',
-  'pencil', 'trash-2', 'loader-circle', 'clock', 'list-plus',
+  'pencil', 'trash-2', 'loader-circle', 'clock', 'list-plus', 'gallery-vertical-end', 'layout-grid',
   // profile avatars (same keys as the web app)
   'smile', 'star', 'rocket', 'ghost', 'cat', 'dog', 'bird', 'flame', 'crown', 'gamepad-2', 'sun', 'moon', 'leaf',
   'snowflake', 'popcorn', 'pizza', 'bot', 'skull',

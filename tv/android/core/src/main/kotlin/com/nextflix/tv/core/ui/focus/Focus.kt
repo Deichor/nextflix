@@ -22,6 +22,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import com.nextflix.tv.core.nav.LocalNavEntry
+import com.nextflix.tv.core.nav.NavEntry
 import kotlinx.coroutines.launch
 
 /**
@@ -92,6 +93,18 @@ fun Modifier.rescueFocus(candidates: (lostKey: String) -> List<String?>): Modifi
 }
 
 private class FocusFlag(var has: Boolean = false)
+
+/** Focuses the restorable element [key] if it is on screen. */
+fun NavEntry.tryFocus(key: String): Boolean = requesters[key]?.tryFocus() == true
+
+/** Like [tryFocus], but waits a few frames for the element to be composed. */
+suspend fun NavEntry.awaitFocus(key: String): Boolean {
+    repeat(10) {
+        withFrameNanos { }
+        if (tryFocus(key)) return true
+    }
+    return false
+}
 
 /** requestFocus that never throws (the node may not be attached yet). */
 fun FocusRequester.tryFocus(): Boolean = try {

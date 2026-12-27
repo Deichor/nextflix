@@ -163,14 +163,15 @@ class CatalogRepository internal constructor(
             ?: throw ApiException.Http(404, "not found", null)
     }
 
-    /** Movie title logo path in [lang], else English, else language-less; "" when none. */
-    suspend fun movieLogo(id: Int, lang: String): String = cached("logo-$id") {
+    /** Title logo path in [lang], else English, else language-less; "" when none. */
+    suspend fun titleLogo(id: Int, type: MediaType, lang: String): String = cached("logo-${type.apiName}-$id") {
         orNull {
-            val logos = api.getJson("/api/tmdb/movie/$id/images").obj?.arr("logos").orEmpty().mapNotNull { it.obj }
+            val logos = api.getJson("/api/tmdb/${type.apiName}/$id/images").obj?.arr("logos").orEmpty().mapNotNull { it.obj }
             val pick = logos.firstOrNull { it.str("iso_639_1") == lang }
                 ?: logos.firstOrNull { it.str("iso_639_1") == "en" }
                 ?: logos.firstOrNull { it.str("iso_639_1").isNullOrEmpty() }
-            pick?.str("file_path")
+            // TMDB also serves its SVG logos as PNG; the app has no SVG decoder
+            pick?.str("file_path")?.replace(Regex("\\.svg$"), ".png")
         }.orEmpty()
     }
 

@@ -49,8 +49,9 @@ internal class DetailViewModel(private val core: Core, private val type: MediaTy
     private val _logo = MutableStateFlow("")
     val logo: StateFlow<String> = _logo.asStateFlow()
 
-    private val _related = MutableStateFlow<List<Title>>(emptyList())
-    val related: StateFlow<List<Title>> = _related.asStateFlow()
+    /** null until loaded, empty when there are none or the load failed. */
+    private val _related = MutableStateFlow<List<Title>?>(null)
+    val related: StateFlow<List<Title>?> = _related.asStateFlow()
 
     /** Every entry of the title, newest first; null until loaded. */
     private val _progress = MutableStateFlow<List<StreamProgress>?>(null)
@@ -107,7 +108,7 @@ internal class DetailViewModel(private val core: Core, private val type: MediaTy
                 return@launch
             }
             _load.value = DetailLoad.Ready(d)
-            if (d.type == MediaType.Movie) launch { _logo.value = core.catalog.movieLogo(id, core.session.language.code) }
+            launch { _logo.value = core.catalog.titleLogo(id, type, core.session.language.code) }
             launch {
                 _related.value = try {
                     core.catalog.related(id, type)

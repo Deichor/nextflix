@@ -133,7 +133,7 @@ subtitle rule (list, retries, default pick, late uploads, cue loading and pollin
 | `okHttp: OkHttpClient` | shared client (8 s connect, 75 s read); derive with `newBuilder()` (Media3 `OkHttpDataSource.Factory(core.okHttp)`) |
 | `cache: AnswerCache` | `scoped(key)`, `get(key, ttl, keep, load)`, `peek`, `invalidate(match)` |
 | `profiles: ProfileRepository` | `list()`, `create(ProfileInput)`, `update(id, input)`, `delete(id)` |
-| `catalog: CatalogRepository` | `homeFeeds()`, `top10(region, type)`, `recommendations(pid)`, `favorites(pid)`, `popularMovies()`, `discoverMovies(params)`, `providerTv(id, sortBy)`, `details(id, type)`, `movieLogo(id, lang)`, `related(id, type)`, `loadSeasonEpisodes(tvId, season)` (throws), `seasonEpisodes(...)` (placeholders on failure), `tvSeasons(tvId)`, `availability(type, id, season, episode)`, `invalidate(match)` |
+| `catalog: CatalogRepository` | `homeFeeds()`, `top10(region, type)`, `recommendations(pid)`, `favorites(pid)`, `popularMovies()`, `discoverMovies(params)`, `providerTv(id, sortBy)`, `details(id, type)`, `titleLogo(id, type, lang)`, `related(id, type)`, `loadSeasonEpisodes(tvId, season)` (throws), `seasonEpisodes(...)` (placeholders on failure), `tvSeasons(tvId)`, `availability(type, id, season, episode)`, `invalidate(match)` |
 | `progress: ProgressRepository` | `continueWatching(pid)`, `forTitle(pid, type, id)` (newest first), `item(...)`, `save(progress)`, `delete(pid, type, id)`, `version` |
 | `ratings: RatingsRepository` | `get(pid, type, id)`, `setRating(pid, target, value?)`, `setFavorite(pid, target, favorite)`, `version` |
 | `instant: InstantRepository` | `observe(InstantItem)`, `peek(key)`; composable `rememberInstant(item)` |
@@ -157,6 +157,7 @@ UI (`core.ui`):
 - Theme: `NextflixTheme`, `NfColors`, `NfType` (Inter: regular, semibold, extrabold), `Dimens` (1 webOS rem = 8 dp;
   `ScreenPadH` 64 dp, `ScreenPadTop` 27 dp, card sizes), Material typography set to Inter.
 - Focus (`ui.focus`): `restorableFocus(key)`, `FocusRestore(ready, fallbackKey, fallback)`, `FocusRequester.tryFocus()`,
+  `NavEntry.tryFocus(key)` / `awaitFocus(key)` (a restorable element of the current screen),
   `Modifier.onKeyDown { }` / `onPreviewKeyDown { }`, `Keys` (Select, Back, media keys), `KeyEvent.repeatCount`.
 - Components (`ui.components`): `NfButton` (`ButtonStyle.Primary / Secondary / Ghost`, `shape`, `padding`),
   `RoundIconButton`, `NfChip`, `FocusCard`, `BackdropCard`, `PosterCard`, `RankCard`, `ContinueCard`, `CardImage`,
@@ -170,7 +171,8 @@ UI (`core.ui`):
 - Icons (`ui.icons`): `Lucide.*` (House, Search, Tv, Film, Settings, Shuffle, Play, Pause, Info, Plus, Check, X,
   chevrons, ArrowLeft, Delete, Mic, RotateCcw / RotateCw, SkipForward, ThumbsUp / ThumbsDown, Heart, CircleAlert,
   CalendarClock, Clapperboard, MessageSquare, Type, Zap, Captions, Languages, Volume2, Server, Pencil, Trash2,
-  LoaderCircle, Clock, ListPlus and the avatar icons), `ImageVector.filled()`, `DoubleThumbsUp(color, filled)`.
+  LoaderCircle, Clock, ListPlus, GalleryVerticalEnd, LayoutGrid and the avatar icons), `ImageVector.filled()`,
+  `DoubleThumbsUp(color, filled)`.
   More icons: add them to `tools/lucide.sh` and regenerate.
 
 ## i18n

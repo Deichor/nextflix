@@ -189,15 +189,23 @@ fun FocusCard(
     }
 }
 
-/** 16:9 card with the backdrop, the title over a gradient and the instant bolt (rows). */
+/** 16:9 card with the backdrop, the title over a gradient and, unless [instant] is off, the instant bolt (rows). */
 @Composable
-fun BackdropCard(title: Title, onClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
+fun BackdropCard(
+    title: Title,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    width: Dp = Dimens.BackdropCardWidth,
+    height: Dp = Dimens.BackdropCardHeight,
+    instant: Boolean = true,
+) {
     val core = LocalCore.current
-    FocusCard(onClick = onClick, modifier = modifier, onFocused = onFocused) {
+    FocusCard(onClick = onClick, modifier = modifier, width = width, height = height, onFocused = onFocused) {
         Box(Modifier.fillMaxSize()) {
             CardImage(core.imageUrl(title.backdrop.ifEmpty { title.poster }, TmdbImages.W500), Modifier.fillMaxSize())
             Caption(title.title, sub = null, Modifier.align(Alignment.BottomStart))
-            InstantBadge(InstantItem(title.type, title.id, title.title), Modifier.align(Alignment.TopEnd).padding(6.dp))
+            if (instant) InstantBadge(InstantItem(title.type, title.id, title.title), Modifier.align(Alignment.TopEnd).padding(6.dp))
         }
     }
 }

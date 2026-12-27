@@ -370,6 +370,25 @@ object Lucide {
         )
     }
 
+    val GalleryVerticalEnd: ImageVector by lazy {
+        lucide(
+            "gallery-vertical-end",
+            "M7 2h10",
+            "M5 6h14",
+            "M5 10h14a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2Z",
+        )
+    }
+
+    val LayoutGrid: ImageVector by lazy {
+        lucide(
+            "layout-grid",
+            "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
+            "M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
+            "M15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
+            "M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
+        )
+    }
+
     val Smile: ImageVector by lazy {
         lucide(
             "smile",

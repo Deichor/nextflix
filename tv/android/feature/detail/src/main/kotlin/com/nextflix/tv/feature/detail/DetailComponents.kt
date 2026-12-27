@@ -1,79 +1,92 @@
 package com.nextflix.tv.feature.detail
 
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import com.nextflix.tv.core.LocalCore
+import coil3.compose.AsyncImage
+import com.nextflix.tv.core.core
 import com.nextflix.tv.core.i18n.Formats
 import com.nextflix.tv.core.i18n.LocalAppLanguage
 import com.nextflix.tv.core.i18n.strings
+import com.nextflix.tv.core.model.Details
 import com.nextflix.tv.core.model.EpisodeInfo
-import com.nextflix.tv.core.model.StreamProgress
+import com.nextflix.tv.core.model.MediaType
+import com.nextflix.tv.core.model.matchPercent
 import com.nextflix.tv.core.net.TmdbImages
 import com.nextflix.tv.core.ui.components.CardImage
-import com.nextflix.tv.core.ui.components.CardSkeleton
-import com.nextflix.tv.core.ui.components.FocusCard
 import com.nextflix.tv.core.ui.components.ProgressBar
+import com.nextflix.tv.core.ui.icons.Lucide
 import com.nextflix.tv.core.ui.theme.Dimens
 import com.nextflix.tv.core.ui.theme.NfColors
 import com.nextflix.tv.core.ui.theme.NfType
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import kotlin.math.min
-import kotlin.math.roundToInt
 
-internal val EpisodeStillWidth = 240.dp
-internal val EpisodeStillHeight = 135.dp
+internal val PageTop = 36.dp
+internal val MenuItemHeight = 35.2.dp
+/** A menu item's box reaches this far out to the left, so its icon lines up with the text above. */
+internal val MenuInset = 11.2.dp
+internal val EpisodeRowHeight = 130.4.dp
 
-/** The page's own vertical scrolling: focus anywhere in a section shows the whole section (webOS scroll anchors). */
-@OptIn(ExperimentalFoundationApi::class)
-internal val NoBringIntoView = object : BringIntoViewSpec {
-    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
-}
+private val EpisodeStillWidth = 232.dp
+private val MatchGreen = Color(0xFF46D369)
+private val MenuText = Color(0xFFD2D2D2)
+private val StillShape = RoundedCornerShape(4.dp)
 
-/** Scrolls only when the focused element is closer than [padding] to an edge (webOS "edge" rows). */
+/** Body text whose first and last line are as tall as the others, as in CSS (Compose trims them). */
+internal fun textStyle(size: TextUnit, line: TextUnit, weight: FontWeight = FontWeight.Normal): TextStyle = NfType.Body.copy(
+    fontSize = size,
+    fontWeight = weight,
+    lineHeight = line,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+)
+
+/** Scrolls only when the focused element is closer than [padding] to an edge (webOS "edge" lists). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberEdgeBringIntoView(padding: Dp): BringIntoViewSpec {
@@ -89,171 +102,218 @@ internal fun rememberEdgeBringIntoView(padding: Dp): BringIntoViewSpec {
     }
 }
 
-/** "edge" scrolling of the page with sections as anchors and [padPx] kept free at the top and bottom. */
-@Stable
-internal class SectionScroller(private val state: ScrollState, private val scope: CoroutineScope, private val padPx: Float) {
-    var viewport = 0
-
-    fun reveal(top: Float, size: Float) {
-        val off = state.value.toFloat()
-        val rel = top - off
-        val target = when {
-            rel < padPx -> top - padPx
-            rel + size > viewport - padPx -> off + min(rel + size - viewport + padPx, rel - padPx)
-            else -> off
+/** Full-screen backdrop, darkened on the left; [dimmed] evenly under a list. */
+@Composable
+internal fun DetailBackground(url: String, dimmed: Boolean) {
+    Box(Modifier.fillMaxSize()) {
+        CardImage(url, Modifier.fillMaxSize())
+        val shade = if (dimmed) {
+            Modifier.background(Color.Black.copy(alpha = 0.86f))
+        } else {
+            Modifier.background(
+                Brush.horizontalGradient(
+                    0f to Color.Black.copy(alpha = 0.94f),
+                    0.36f to Color.Black.copy(alpha = 0.84f),
+                    0.56f to Color.Black.copy(alpha = 0.45f),
+                    0.78f to Color.Transparent,
+                ),
+            )
         }
-        val to = target.roundToInt().coerceIn(0, state.maxValue)
-        if (to != state.value) scope.launch { state.animateScrollTo(to, tween(220)) }
+        Box(Modifier.fillMaxSize().then(shade))
     }
 }
 
-@Composable
-internal fun rememberSectionScroller(state: ScrollState, padding: Dp): SectionScroller {
-    val scope = rememberCoroutineScope()
-    val pad = with(LocalDensity.current) { padding.toPx() }
-    return remember(state, scope, pad) { SectionScroller(state, scope, pad) }
-}
-
-private class Bounds(var top: Float = 0f, var height: Float = 0f)
-
-/** Marks a direct child of the scrolled column as a section. */
-@Composable
-internal fun Modifier.section(scroller: SectionScroller): Modifier {
-    val bounds = remember { Bounds() }
-    return this
-        .onGloballyPositioned {
-            bounds.top = it.positionInParent().y
-            bounds.height = it.size.height.toFloat()
-        }
-        .onFocusChanged { if (it.hasFocus) scroller.reveal(bounds.top, bounds.height) }
-}
-
-/** Backdrop at the top right with the page's shades (webOS .detail-bg). */
-@Composable
-internal fun DetailBackground(url: String) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (url.isNotEmpty()) {
-            CardImage(url, Modifier.align(Alignment.TopEnd).size(maxWidth * 0.8f, maxHeight * 0.8f))
-        }
-        val bg = NfColors.Background
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.horizontalGradient(0.25f to bg, 0.45f to bg.copy(alpha = 0.8f), 0.75f to bg.copy(alpha = 0.1f))),
-        )
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.78f to bg)))
-    }
-}
-
-private val ButtonShape = RoundedCornerShape(4.dp)
-private val FocusRing = Border(BorderStroke(2.dp, NfColors.Focus), inset = (-3).dp, shape = ButtonShape)
-
-internal enum class ActionKind { Primary, Secondary, Disabled }
+private const val LOGO_FAILED = -1f
 
 /**
- * The page's wide buttons (core NfButton look) with an extra bold [detail] after the label ("Resume S1:E2").
- * Disabled buttons stay focusable, like the webOS app's date button.
+ * The title's logo, as large as fits [maxWidth] x [maxHeight], or its name when there is none. [ratio]: the logo's
+ * width / height, kept by the page (0 until the image was loaded).
  */
 @Composable
-internal fun ActionButton(
-    text: String,
-    icon: ImageVector,
-    kind: ActionKind,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    detail: String = "",
-) {
-    val container = when (kind) {
-        ActionKind.Primary -> Color.White
-        ActionKind.Secondary -> NfColors.Secondary
-        ActionKind.Disabled -> Color.White.copy(alpha = 0.22f)
+internal fun TitleOrLogo(d: Details, logo: String, ratio: MutableFloatState, maxWidth: Dp, maxHeight: Dp, titleSize: TextUnit) {
+    if (logo.isEmpty() || ratio.floatValue == LOGO_FAILED) {
+        Text(
+            d.title,
+            style = textStyle(titleSize, titleSize * 1.05f, FontWeight.ExtraBold),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 11.2.dp),
+        )
+        return
     }
-    val content = when (kind) {
-        ActionKind.Primary -> Color.Black
-        ActionKind.Secondary -> Color.White
-        ActionKind.Disabled -> Color.White.copy(alpha = 0.85f)
+    val known = ratio.floatValue > 0
+    val width = if (known) min(maxWidth, maxHeight * ratio.floatValue) else maxWidth
+    AsyncImage(
+        model = core().imageUrl(logo, TmdbImages.W780),
+        contentDescription = d.title,
+        contentScale = ContentScale.Fit,
+        alignment = Alignment.TopStart,
+        onSuccess = {
+            val image = it.result.image
+            ratio.floatValue = image.width.toFloat() / image.height.coerceAtLeast(1)
+        },
+        onError = { ratio.floatValue = LOGO_FAILED },
+        modifier = Modifier.padding(bottom = 14.4.dp).size(width, if (known) width / ratio.floatValue else maxHeight),
+    )
+}
+
+/** Match %, year, seasons or runtime. */
+@Composable
+internal fun FactLine(d: Details) {
+    val language = LocalAppLanguage.current
+    val s = strings()
+    val style = NfType.Fact.copy(fontSize = 13.6.sp)
+    val match = matchPercent(d.vote)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.8.dp)) {
+        if (match > 0) Text(s.match(match), style = style, color = MatchGreen)
+        d.year?.let { Text(it.toString(), style = style, color = NfColors.Muted) }
+        if (d.type == MediaType.Movie && d.runtime > 0) Text(Formats.duration(language, d.runtime), style = style, color = NfColors.Muted)
+        if (d.type == MediaType.Tv && d.numberOfSeasons > 0) Text(s.seasons(d.numberOfSeasons), style = style, color = NfColors.Muted)
     }
+}
+
+/** One line of the page's menu and of the season list: white when focused, grey when [selected]. */
+@Composable
+internal fun MenuItem(onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, content: @Composable RowScope.() -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = modifier.height(Dimens.ButtonHeight),
-        shape = ClickableSurfaceDefaults.shape(ButtonShape),
+        modifier = modifier.fillMaxWidth().height(MenuItemHeight),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(3.2.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = container,
-            contentColor = content,
+            containerColor = if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+            contentColor = if (selected) Color.White else MenuText,
             focusedContainerColor = Color.White,
             focusedContentColor = Color.Black,
             pressedContainerColor = Color.White,
             pressedContentColor = Color.Black,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = FocusRing),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
     ) {
-        Row(Modifier.padding(horizontal = 20.dp).align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(7.dp))
-            val label = if (detail.isEmpty()) {
-                buildAnnotatedString { append(text) }
-            } else {
-                buildAnnotatedString {
-                    append(text)
-                    append("  ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold)) { append(detail) }
+        Row(Modifier.fillMaxHeight().padding(horizontal = MenuInset), verticalAlignment = Alignment.CenterVertically, content = content)
+    }
+}
+
+@Composable
+internal fun MenuLabel(text: String, icon: ImageVector? = null, detail: String = "") {
+    if (icon != null) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.8.dp))
+        Spacer(Modifier.width(11.2.dp))
+    }
+    val style = NfType.Button.copy(fontSize = 14.4.sp)
+    Text(text, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (detail.isNotEmpty()) {
+        Spacer(Modifier.width(4.8.dp))
+        Text(detail, style = style.copy(fontWeight = FontWeight.ExtraBold), maxLines = 1)
+    }
+}
+
+/** Heading of an opened list. */
+@Composable
+internal fun ListTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = textStyle(19.2.sp, 23.2.sp, FontWeight.ExtraBold),
+        color = Color.White,
+        maxLines = 1,
+        modifier = modifier.padding(top = PageTop, bottom = 8.dp),
+    )
+}
+
+/** One episode: the still with "S1:E2" and the watched [marks], then name, synopsis and length, time left or air date. */
+@Composable
+internal fun EpisodeRow(episode: EpisodeInfo, fallbackImage: String, marks: WatchMarks, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val language = LocalAppLanguage.current
+    val s = strings()
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().height(EpisodeRowHeight).onFocusChanged { focused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(RectangleShape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.Transparent,
+            contentColor = Color.White,
+            focusedContainerColor = Color.Transparent,
+            focusedContentColor = Color.White,
+            pressedContainerColor = Color.Transparent,
+            pressedContentColor = Color.White,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            EpisodeStill(episode, fallbackImage, marks, focused)
+            Column(Modifier.weight(1f).padding(start = 19.2.dp, top = 4.8.dp)) {
+                Text(
+                    if (episode.hasRealName) episode.name else s.episodeN(episode.episodeNumber),
+                    style = textStyle(15.2.sp, 18.4.sp, FontWeight.ExtraBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (episode.overview.isNotEmpty()) {
+                    Text(
+                        episode.overview,
+                        style = textStyle(12.sp, 17.4.sp),
+                        color = if (focused) NfColors.TextSoft else NfColors.Muted,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 5.6.dp),
+                    )
                 }
+                val meta = when {
+                    isFuture(episode.airDate) -> s.airsOn(Formats.date(language, episode.airDate))
+                    marks.minutesLeft != null -> s.timeLeft(Formats.duration(language, marks.minutesLeft))
+                    episode.runtime > 0 -> Formats.duration(language, episode.runtime)
+                    else -> ""
+                }
+                Text(meta, style = textStyle(12.sp, 14.5.sp), maxLines = 1, modifier = Modifier.padding(top = 5.6.dp))
             }
-            Text(label, style = NfType.Button, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-/** One episode: the still (focusable, progress bar), name, length or air date, and two lines of overview. */
 @Composable
-internal fun EpisodeCard(
-    episode: EpisodeInfo,
-    fallbackImage: String,
-    progress: StreamProgress?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val core = LocalCore.current
-    val language = LocalAppLanguage.current
-    val s = strings()
-    Column(Modifier.width(EpisodeStillWidth).heightIn(min = 212.dp)) {
-        FocusCard(onClick = onClick, modifier = modifier, width = EpisodeStillWidth, height = EpisodeStillHeight) {
-            Box(Modifier.fillMaxSize()) {
-                CardImage(core.imageUrl(episode.stillPath.ifEmpty { fallbackImage }, TmdbImages.W300), Modifier.fillMaxSize())
-                if (progress != null && progress.position > 0) {
-                    ProgressBar(progress.fraction, Modifier.align(Alignment.BottomStart).fillMaxWidth())
-                }
-            }
-        }
-        Text(
-            if (episode.hasRealName) "${episode.episodeNumber}. ${episode.name}" else s.episodeN(episode.episodeNumber),
-            style = NfType.Body.copy(fontSize = 12.8.sp, fontWeight = FontWeight.SemiBold),
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 10.dp),
+private fun EpisodeStill(episode: EpisodeInfo, fallbackImage: String, marks: WatchMarks, focused: Boolean) {
+    val s = detailStrings.current()
+    val tagStyle = NfType.Caption.copy(fontWeight = FontWeight.ExtraBold)
+    Box(Modifier.size(EpisodeStillWidth, EpisodeRowHeight).clip(StillShape).background(NfColors.Card)) {
+        CardImage(
+            core().imageUrl(episode.stillPath.ifEmpty { fallbackImage }, TmdbImages.W500),
+            Modifier.fillMaxSize().alpha(if (marks.finished) 0.55f else 1f),
         )
-        val meta = when {
-            isFuture(episode.airDate) -> s.airsOn(Formats.date(language, episode.airDate))
-            episode.runtime > 0 -> Formats.duration(language, episode.runtime)
-            else -> ""
-        }
-        Text(meta, style = NfType.BodySmall.copy(fontSize = 10.4.sp), color = NfColors.Dim, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
-        if (episode.overview.isNotEmpty()) {
+        Text(
+            Formats.episode(LocalAppLanguage.current, episode.seasonNumber, episode.episodeNumber),
+            style = tagStyle,
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
+                .padding(start = 9.6.dp, end = 9.6.dp, top = 19.2.dp, bottom = 8.dp),
+        )
+        if (marks.last) {
             Text(
-                episode.overview,
-                style = NfType.BodySmall.copy(fontSize = 10.4.sp, lineHeight = 14.5.sp),
-                color = NfColors.Muted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
+                s.lastWatched,
+                style = tagStyle.copy(fontSize = 10.4.sp, lineHeight = 12.sp),
+                color = Color.White,
+                modifier = Modifier
+                    .padding(8.dp)
+                    .background(NfColors.Red, RoundedCornerShape(2.4.dp))
+                    .padding(horizontal = 7.2.dp, vertical = 3.2.dp),
             )
         }
+        if (marks.finished) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(8.dp).size(22.4.dp).background(Color.White, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Lucide.Check, contentDescription = s.watched, tint = Color.Black, modifier = Modifier.size(14.4.dp))
+            }
+        }
+        if (marks.fraction > 0) ProgressBar(marks.fraction, Modifier.align(Alignment.BottomStart).fillMaxWidth())
+        if (focused) Box(Modifier.fillMaxSize().border(Dimens.FocusBorder, NfColors.Focus, StillShape))
     }
 }
 
 @Composable
 internal fun EpisodeSkeleton() {
-    CardSkeleton(width = EpisodeStillWidth, height = EpisodeStillHeight)
+    Box(Modifier.size(EpisodeStillWidth, EpisodeRowHeight).background(NfColors.Card, StillShape))
 }
