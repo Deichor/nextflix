@@ -95,7 +95,7 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 		return FileAnswer{}, ErrBadID
 	}
 	st := s.settings.get()
-	if !st.AITranslateEnabled || st.AnthropicAPIKey == "" {
+	if !st.AITranslateEnabled || s.aiKey(st) == "" {
 		return FileAnswer{}, ErrAIOff
 	}
 	// A source that does not fit the playing file is not worth translating: another one is taken
@@ -116,7 +116,7 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 	j.focus, j.lastUsed, j.watched, j.opening = math.Max(t, 0), time.Now(), true, 0
 	j.mu.Unlock()
 	j.feed(cues)
-	s.ai.kick(j, st.AnthropicAPIKey)
+	s.ai.kick(j, s.aiKey(st))
 	if meta.MediaType == "tv" {
 		s.aiPrefetchNext(meta, l)
 	}
@@ -233,13 +233,13 @@ func (s *Service) aiPrefetchNext(m aiMeta, lang AILanguage) {
 		}
 		j.mu.Unlock()
 		j.feed(aiCues(vtt))
-		s.ai.kick(j, st.AnthropicAPIKey)
+		s.ai.kick(j, s.aiKey(st))
 	}()
 }
 
 // aiTargets are the languages an AI translation may be listed for ("profile" is the viewer's).
 func (s *Service) aiTargets(st Settings, q Query) []string {
-	if !st.AITranslateEnabled || st.AnthropicAPIKey == "" {
+	if !st.AITranslateEnabled || s.aiKey(st) == "" {
 		return nil
 	}
 	var out []string
@@ -503,11 +503,11 @@ func (t *aiTranslator) usage() AIUsageView {
 	return v
 }
 
-// TestAIKey sends a tiny request with key (empty: the stored one).
+// TestAIKey sends a tiny request with key (empty: the subscription or the stored one).
 func (s *Service) TestAIKey(ctx context.Context, key string) error {
-	stored := s.settings.get().AnthropicAPIKey
+	stored := s.aiKey(s.settings.get())
 	key = strings.TrimSpace(key)
-	if key == "" {
+	if key == "" || s.cfg.ClaudeToken != "" {
 		key = stored
 	}
 	if key == "" {

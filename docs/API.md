@@ -754,6 +754,11 @@ the ranking.
 
 ### AI translation
 
+With `CLAUDE_CODE_OAUTH_TOKEN` in `server.env` the requests go through the Claude Code program in the server image,
+signed in with the owner's subscription (`ai_translate.subscription: true`); the stored API key is then not used. The
+token is never stored in the database or accepted over HTTP. It runs without tools, two processes at a time. Its
+errors that hold every translation are `login` (token not valid) and `limit` (usage limit reached).
+
 Off by default (`ai_translate_enabled`, key `anthropic_api_key`, languages `ai_translate_langs`: `profile` and/or
 codes). When it is on and a list has no usable subtitle (not forced, not quota-blocked) in a target language, an `ai`
 item (never marked HI) is added in that language's place: Claude Haiku 5.5 translates the best other subtitle. The

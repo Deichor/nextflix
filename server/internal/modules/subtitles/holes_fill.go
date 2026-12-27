@@ -269,7 +269,7 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 		return a
 	}
 	st := s.settings.get()
-	aiOn := st.AITranslateEnabled && st.AnthropicAPIKey != ""
+	aiOn := st.AITranslateEnabled && s.aiKey(st) != ""
 	ref, ok := s.holeReference(ctx, hash, index, lang, aiOn, t)
 	if !ok {
 		if ref.pending && aiOn && !a.Partial {
@@ -292,7 +292,7 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 		s.sync.noteHoles(key, inner, hash, index, state, true)
 		return a
 	}
-	out, filled, pending, near := s.fillHoles(ctx, sub, ref, holes, hash, index, l, st.AnthropicAPIKey, t)
+	out, filled, pending, near := s.fillHoles(ctx, sub, ref, holes, hash, index, l, s.aiKey(st), t)
 	state.Filled = filled
 	s.sync.noteHoles(key, inner, hash, index, state, !pending)
 	a.Holes += fmt.Sprintf(", %d filled", filled)

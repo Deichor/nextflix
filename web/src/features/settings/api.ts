@@ -95,11 +95,13 @@ export interface AILanguage {
 export interface AITranslateSettings {
   enabled: boolean;
   api_key_set: boolean;
+  /** The server uses the owner's Claude subscription; the key is not used */
+  subscription: boolean;
   langs: string[];
   languages: AILanguage[];
   model: string;
   usage: { month: string; lines: number; input_tokens: number; output_tokens: number; cost_usd: number };
-  /** The key or account error that pauses the translation (kind: credit, key, rejected, no_key) */
+  /** The key or account error that pauses the translation (kind: credit, key, rejected, no_key, login, limit) */
   error?: string;
   error_kind?: string;
   error_at?: string;

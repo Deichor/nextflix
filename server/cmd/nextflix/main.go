@@ -172,6 +172,7 @@ func run() error {
 		Debrid:          debridSource(streamingSvc),
 		LiveTiming:      true,
 		AIDir:           envOr("AI_SUBTITLE_DIR", "/app/data/ai-subtitles"),
+		ClaudeToken:     cfg.ClaudeToken,
 		NextEpisode:     catalogSvc.NextEpisode,
 		LineGate:        streamingSvc, // timing reads wait while a stream starts
 		ReadRoom:        streamingSvc, // the next episode's timing reads only with room beside the playing streams

@@ -79,12 +79,14 @@ type SettingsView struct {
 		Enabled bool `json:"enabled"`
 	} `json:"yifysubtitles"`
 	AI struct {
-		Enabled   bool         `json:"enabled"`
-		APIKeySet bool         `json:"api_key_set"`
-		Langs     []string     `json:"langs"` // "profile" or language codes
-		Languages []AILanguage `json:"languages"`
-		Model     string       `json:"model"`
-		Usage     AIUsageView  `json:"usage"`
+		Enabled   bool `json:"enabled"`
+		APIKeySet bool `json:"api_key_set"`
+		// The server signs in with the owner's Claude subscription; the API key is not used
+		Subscription bool         `json:"subscription"`
+		Langs        []string     `json:"langs"` // "profile" or language codes
+		Languages    []AILanguage `json:"languages"`
+		Model        string       `json:"model"`
+		Usage        AIUsageView  `json:"usage"`
 		// The key or account error that holds the translation (empty without one)
 		Error     string `json:"error,omitempty"`
 		ErrorKind string `json:"error_kind,omitempty"`

@@ -41,6 +41,7 @@ Then open Jackett at `http://127.0.0.1:9117`, add indexers and paste its API key
 | `ALLOWED_ORIGINS` | no | extra CORS origins, comma separated; localhost, private IPs and `*.local` are always allowed |
 | `ALLOWED_HOSTS` | no | extra host names the server answers to (DNS rebinding guard); set the same list in `web.env` |
 | `TV_APP_KEY` | for the packaged TV app | written by `tv/webos/scripts/build.sh` on the first build and embedded in the app; the server only accepts the app's `Origin: null` requests with it |
+| `CLAUDE_CODE_OAUTH_TOKEN` | no | AI translation through your own Claude subscription instead of an API key; the output of `claude setup-token` (valid one year) |
 
 `PORT`, `DATABASE_URL` (`/app/data/nextflix.db`), `REDIS_URL`, `TORRSERVER_URL` and `JACKETT_URL` are set in the
 compose file and point at the other services.

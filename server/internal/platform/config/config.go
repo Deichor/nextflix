@@ -18,6 +18,8 @@ type Config struct {
 	AllowedHosts []string
 	// Secret the packaged TV app (file://, "Origin: null") sends; empty refuses that origin
 	TVAppKey string
+	// Token of `claude setup-token`: AI translation through the owner's Claude subscription
+	ClaudeToken string
 }
 
 func Load() Config {
@@ -32,6 +34,7 @@ func Load() Config {
 		AllowedOrigins: splitList(os.Getenv("ALLOWED_ORIGINS")),
 		AllowedHosts:   splitList(os.Getenv("ALLOWED_HOSTS")),
 		TVAppKey:       strings.TrimSpace(os.Getenv("TV_APP_KEY")),
+		ClaudeToken:    takeSecret("CLAUDE_CODE_OAUTH_TOKEN"),
 	}
 }
 
@@ -40,6 +43,13 @@ func getEnv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// takeSecret reads a variable and removes it, so no child process inherits it.
+func takeSecret(key string) string {
+	v := strings.TrimSpace(os.Getenv(key))
+	_ = os.Unsetenv(key)
+	return v
 }
 
 func splitList(s string) []string {

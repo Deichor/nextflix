@@ -33,7 +33,7 @@ Nextflix finds the best available version for you, starts it within seconds and 
 Subtitles are found automatically from several sources and lined up with the video, so they don't run early or
 late. Choose the audio track and subtitle language right in the player, and change the subtitle size and style in
 Settings. If no subtitle exists in your language, Nextflix can translate one with Claude AI (optional, uses your own
-API key).
+API key or Claude subscription).
 
 <p><img src="docs/screenshots/web-player-panel.jpg" alt="Audio and subtitle menu in the player" width="780"></p>
 
