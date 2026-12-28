@@ -117,7 +117,7 @@ const (
 
 // cacheKinds are the folders under the cache dir (diskCache kinds).
 var cacheKinds = []string{SourceTorrent, SourceEmbedded, SourceOpenSubtitles, SourceSubDL, SourceSubSource,
-	SourceTurkceAltyazi, "turkcealtyazi-pages", "synced", "syncref", "synclive", SourceSubf2m, "subf2m-pages", SourceYIFY, "yify-pages"}
+	SourceTurkceAltyazi, "turkcealtyazi-pages", "synced", "syncref", "synclive", linesKind, SourceSubf2m, "subf2m-pages", SourceYIFY, "yify-pages"}
 
 // sweep removes files not used for maxAge (leftover temp files after an hour), then the least
 // recently used ones while the cache holds more than maxBytes. Only regular files count.

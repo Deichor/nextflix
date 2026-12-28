@@ -393,7 +393,7 @@ class SubtitleController internal constructor(
     private fun apply(id: String?, why: SubsLog.Why) {
         cueJob?.cancel()
         cueJob = null
-        _state.update { it.copy(selectedId = id, cues = emptyList(), translating = false, sync = "") }
+        _state.update { it.copy(selectedId = id, cues = emptyList(), translating = false, sync = "", proven = "") }
         if (id == null) return
         cueJob = launchInSession { loadCues(id, why) }
     }
@@ -458,7 +458,7 @@ class SubtitleController internal constructor(
             loads++
             // Logged when it starts and when an answer moved, replaced or finished the cues (not when a live track grew);
             // moves near what the viewer sees at once
-            val next = SubsLog.Shown(id, f.cues, f.partial, f.sync)
+            val next = SubsLog.Shown(id, f.cues, f.partial, f.sync, f.proven)
             val now = clock()
             val delaySeconds = _state.value.delaySeconds
             val change = SubsLog.change(logged, next, now - loggedAt, position - delaySeconds)
@@ -473,9 +473,10 @@ class SubtitleController internal constructor(
                     translating = f.translating,
                     cues = if (f.cues.isNotEmpty() || !f.partial) f.cues else it.cues,
                     sync = f.sync,
+                    proven = SubtitleRules.provenState(f.sync, f.proven),
                 )
             }
-            val wait = SubtitleRules.pollMs(f.partial, f.sync, f.translating, clock() - shownAt) ?: return
+            val wait = SubtitleRules.pollMs(f.partial, f.sync, f.translating, clock() - shownAt, f.proven) ?: return
             // A seek asks at once (also one made while this answer was on its way)
             withTimeoutOrNull(wait) { seeks.first { it != seen } }
             // Timing that may still change: asked again once the viewer watches

@@ -328,9 +328,20 @@ func rankCandidates(cands []candidate, q Query) []Sub {
 		}
 	}
 
+	// In a language with a proven subtitle it goes right after the ones made for the file, before
+	// those of them whose lines sit elsewhere
+	proven := map[string]bool{}
+	for _, c := range cands {
+		if c.AutoSync == fitProven {
+			proven[c.Language] = true
+		}
+	}
+
 	type scored struct {
 		sub   Sub
 		tier  int
+		class int  // with a proven one in the language: 0 made for the file, 1 proven, 2 the rest
+		exact int  // proven: tenths of its lines the pattern proves. A subtitle timed by hand has few
 		worse bool // has holes, or does not fit the file
 	}
 	out := make([]scored, 0, len(cands))
@@ -395,7 +406,14 @@ func rankCandidates(cands []candidate, q Query) []Sub {
 		if s.Label == "" {
 			s.Label = langLabel(s.Language)
 		}
-		out = append(out, scored{sub: s, tier: tier, worse: holey[c.Language] && (c.Holes > 0 || c.AutoSync < 0)})
+		class, exact := 0, 0
+		if proven[c.Language] && tier < 2 && (!c.Synced || c.AutoSync < 0) {
+			class = 2
+			if c.AutoSync == fitProven {
+				class, exact = 1, int(math.Round(10*c.Pattern))
+			}
+		}
+		out = append(out, scored{sub: s, tier: tier, class: class, exact: exact, worse: holey[c.Language] && (c.Holes > 0 || c.AutoSync < 0)})
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
@@ -405,6 +423,12 @@ func rankCandidates(cands []candidate, q Query) []Sub {
 		}
 		if a.sub.Language != b.sub.Language {
 			return a.sub.Language < b.sub.Language
+		}
+		if a.tier < 2 && b.tier < 2 && a.class != b.class {
+			return a.class < b.class
+		}
+		if a.tier < 2 && b.tier < 2 && a.exact != b.exact {
+			return a.exact > b.exact
 		}
 		if a.tier < 2 && b.tier < 2 && a.worse != b.worse {
 			return b.worse

@@ -30,6 +30,8 @@ services:
       # TV playback diagnostics, one file per day kept 14 days (scripts/playback-log.sh)
       - PLAYBACK_LOG_DIR=/app/data/playback-logs
       - JACKETT_URL=http://jackett:9117
+      # Not in depends_on: the server works without it
+      - TRANSLATE_URL=http://translate:8080
     volumes:
       # SQLite lives in a named volume (WAL/mmap is unreliable on /mnt/c bind mounts)
       - db:/app/data
@@ -41,7 +43,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks: [frontend, backend, cache]
+    networks: [frontend, backend, cache, translate]
     depends_on:
       # Notifications are turned off when Redis is not up at boot
       redis:
@@ -139,6 +141,24 @@ services:
     cap_drop: [ALL]
     # The entrypoint fixes /data ownership as root, then drops to the "redis" user
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    logging: *logging
+    restart: unless-stopped
+
+  # Offline subtitle translation with Mozilla's Firefox models, compiled into the image
+  translate:
+    build:
+      context: ./translate
+    # Internal network: no internet access, only server reaches it
+    networks: [translate]
+    # Playback (ffmpeg, TorrServer) goes first: few CPU shares, at most two cores, no swap
+    cpus: 2
+    cpu_shares: 128
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 100
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
     logging: *logging
     restart: unless-stopped
 
@@ -255,6 +275,9 @@ networks:
   backend:
   # server and redis only, no internet
   cache:
+    internal: true
+  # server and translate only, no internet
+  translate:
     internal: true
 
 volumes:

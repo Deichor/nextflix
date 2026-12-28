@@ -60,7 +60,7 @@ type viewDiag struct {
 
 func timedAnswer(a FileAnswer) bool {
 	switch a.Sync {
-	case syncStateSynced, syncStateLive, syncStateReplaced, syncStateUnchanged:
+	case syncStateSynced, syncStateLive, syncStateReplaced, syncStateUnchanged, syncStateProven:
 		return true
 	}
 	return false

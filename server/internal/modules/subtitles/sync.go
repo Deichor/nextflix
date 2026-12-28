@@ -109,6 +109,10 @@ func readRate(ctx context.Context) float64 {
 func (y *syncer) readRoom(ctx context.Context, bitrate float64) (float64, bool) {
 	p, _ := ctx.Value(preTimingKey{}).(*preTiming)
 	room := y.svc.cfg.ReadRoom
+	if hash, ok := ctx.Value(spareReadKey{}).(string); ok && p == nil && room != nil {
+		r := room.RoomToRead(hash)
+		return r, r > 0 && r >= bitrate && ctx.Err() == nil
+	}
 	if p == nil || room == nil {
 		return 0, ctx.Err() == nil
 	}
@@ -210,6 +214,7 @@ const (
 	syncStateFailed    = "failed"   // no reference (file unreadable): served as it is
 	syncStateLive      = "live"     // timed (or replaced) from what was read and played so far; may still change
 	syncStateOriginal  = "original" // not timed: made for the file, or no file named (header only)
+	syncStateProven    = "proven"   // every line placed by a proof from the file's own tracks (lines.go)
 )
 
 type syncMeta struct {
@@ -235,6 +240,11 @@ type syncMeta struct {
 	SameSpeech bool `json:"same_speech,omitempty"`
 	// Aside: fitted to the windows of an own track set aside (fitRefs.setAside), not to the speech
 	Aside bool `json:"aside,omitempty"`
+	// Lines: made by the proof of its lines (proven, or replaced by a proven one)
+	Lines *linesMeta `json:"lines,omitempty"`
+	// LineShifts: the fit is the shifts of its lines, too few of which are proven (lines_shift.go);
+	// the version of the proof
+	LineShifts int `json:"line_shifts,omitempty"`
 }
 
 // syncVersion is the version of the timing. A result of an older one is timed again when it is
@@ -246,10 +256,17 @@ type syncMeta struct {
 // not stacked at offset steps.
 const syncVersion = 3
 
-func (m syncMeta) fits() bool { return m.State == syncStateSynced || m.State == syncStateUnchanged }
+func (m syncMeta) fits() bool {
+	return m.State == syncStateSynced || m.State == syncStateUnchanged || m.State == syncStateProven
+}
 
 // stale reports a result of an older timing.
-func (m *syncMeta) stale() bool { return m != nil && m.Version < syncVersion }
+func (m *syncMeta) stale() bool {
+	if m != nil && m.Lines != nil {
+		return m.Lines.Version < linesVersion
+	}
+	return m != nil && m.Version < syncVersion
+}
 
 // syncRef is the timing reference of one file.
 type syncRef struct {
@@ -329,6 +346,7 @@ type syncer struct {
 	// result key -> offsets of the last re-fit logged as held (logHeld)
 	heldLogged sync.Map
 	diags      map[string]*viewDiag // result key -> its viewing's diagnostics (sync_diag.go)
+	lines      *linesKeeper         // proven line times (lines.go)
 
 	refitDelay, refitGap, pendingGap time.Duration
 	lineWait                         time.Duration // the LineGate wait of one job (syncLineWait; tests shorten it)
@@ -342,7 +360,7 @@ func newSyncer(svc *Service) *syncer {
 		lists: map[string][]Sub{}, probes: map[string]mediaProbe{}, holes: map[string]*holeState{}, titles: map[string]aiMeta{},
 		lives: map[string]*liveFile{}, served: map[string]*servedSub{}, noLive: map[string]bool{}, early: map[string]bool{},
 		liveSem: make(chan struct{}, 1), refitDelay: liveRefitDelay, refitGap: liveRefitGap, pendingGap: livePendingGap,
-		lineWait: syncLineWait, roomWait: syncRoomWait, roomPoll: syncRoomPoll, playPoll: syncPlayPoll, altsAt: map[string]time.Time{}}
+		lineWait: syncLineWait, roomWait: syncRoomWait, roomPoll: syncRoomPoll, playPoll: syncPlayPoll, altsAt: map[string]time.Time{}, lines: newLinesKeeper()}
 	y.onGrow = y.scheduleRefit
 	return y
 }
@@ -398,11 +416,17 @@ type FileAnswer struct {
 	Sync    string // timing state of a subtitle served for a file ("" when not timed)
 	// Holes describes the holes found against a reference ("2 holes, 40 lines, 38 filled"; "" none)
 	Holes string
+	lines bool // its cues have proven times (syncMeta.Lines)
+	stale bool // made by an older version of the proof
+	// Proven: what the proof of its lines says (provenYes...; "" not covered by it)
+	Proven string
+	// unsettled: a later request may be answered better, although this one is complete
+	unsettled bool
 }
 
 // serve answers a file request of a subtitle served for a file, the player at t (seconds of the
 // file, 0 unknown).
-func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t float64) (FileAnswer, error) {
+func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t float64) (out FileAnswer, err error) {
 	base, err := y.svc.File(ctx, inner)
 	if err != nil {
 		return FileAnswer{}, err
@@ -413,6 +437,12 @@ func (y *syncer) serve(ctx context.Context, inner, hash string, index int, t flo
 	}
 	fk := syncFileKey(hash, index)
 	first, fresh := y.noteServed(key, inner, hash, index, t)
+	y.startLines(inner, hash, index, base, false)
+	defer func() {
+		if err == nil {
+			out = y.untilProven(key, inner, hash, index, base, out)
+		}
+	}()
 	// Live audio may still come: keep the players asking
 	listening := func() bool { return y.svc.cfg.LiveTiming && (fresh || y.livePlaying(fk)) }
 	pending := func() FileAnswer {
@@ -486,11 +516,16 @@ func (y *syncer) pretime(ctx context.Context, inner, hash string, index int) (st
 }
 
 // pretimeOne is pretime of one subtitle; base is its WebVTT (nil: File).
-func (y *syncer) pretimeOne(ctx context.Context, inner, hash string, index int, base []byte) (string, error) {
+func (y *syncer) pretimeOne(ctx context.Context, inner, hash string, index int, base []byte) (state string, err error) {
 	key, err := syncKey(inner, hash, index)
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if err == nil {
+			y.pretimeLines(ctx, inner, hash, index)
+		}
+	}()
 	if m := y.meta(key); m != nil && !m.stale() {
 		return m.State, nil
 	}
@@ -519,9 +554,7 @@ func (y *syncer) nextPick(ctx context.Context, hash string, index int, inner str
 	if err != nil {
 		return "", nil
 	}
-	y.mu.Lock()
-	list := append([]Sub(nil), y.lists[syncFileKey(hash, index)]...)
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	quota := !y.svc.OpenSubtitlesQuotaUntil().IsZero()
 	tries := 0
 	for _, s := range list {
@@ -547,7 +580,8 @@ func (y *syncer) nextPick(ctx context.Context, hash string, index int, inner str
 
 // answer is the stored answer of key; a provisional one is marked live (pending while nothing
 // fits yet) and partial while more audio may come. A pre-timed fit shows once a re-fit with the
-// played audio backed it: fits from the read windows alone can miss a teaser's own offset.
+// played audio backed it: fits from the read windows alone can miss a teaser's own offset. One made
+// of the shifts of its lines saw every line of the file and shows at once.
 func (y *syncer) answer(key string, base []byte, listening func() bool) (FileAnswer, bool) {
 	a, ok := y.result(key, base)
 	if !ok {
@@ -581,7 +615,7 @@ func (y *syncer) result(key string, base []byte) (FileAnswer, bool) {
 	if !ok {
 		return FileAnswer{}, false
 	}
-	return FileAnswer{VTT: b, Sync: m.State}, true
+	return FileAnswer{VTT: b, Sync: m.State, lines: m.Lines != nil, stale: m.Lines != nil && m.stale()}, true
 }
 
 func (y *syncer) meta(key string) *syncMeta {
@@ -606,7 +640,13 @@ func (y *syncer) meta(key string) *syncMeta {
 	return m
 }
 
+// store keeps a result. One made by the proof of its lines gives way only to another such one.
 func (y *syncer) store(key string, m syncMeta, vtt []byte) {
+	y.lines.store.Lock()
+	defer y.lines.store.Unlock()
+	if m.Lines == nil && y.keptLines(key) {
+		return
+	}
 	m.Version = syncVersion
 	if vtt != nil {
 		if err := y.svc.files.write("synced", key, ".vtt", vtt); err != nil {
@@ -691,10 +731,16 @@ func guardTiming(job func() error) (err error) {
 // checked, whose speech could not be read) is an error: the job is not started again for
 // syncRetryAfter.
 func (y *syncer) run(ctx context.Context, inner, hash string, index int, base []byte) error {
+	if key, err := syncKey(inner, hash, index); err != nil || y.keptLines(key) {
+		return err
+	}
 	if y.svc.cfg.LiveTiming {
 		y.sameCut(ctx, inner, hash, index, base)
 	}
-	ref, err := y.reference(ctx, hash, index)
+	ref, err := y.reference(y.untilPlaced(ctx, inner, hash, index), hash, index)
+	if errors.Is(err, errLinesProven) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -771,6 +817,9 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	if err != nil {
 		return false
 	}
+	if y.keptLines(key) {
+		return true
+	}
 	var live []refWindow
 	var liveSecs float64
 	var f *liveFile
@@ -791,7 +840,8 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	if f != nil {
 		y.saveLive(f) // the file has a timed subtitle: keep its live windows (and the own-track check)
 	}
-	if tooLittleRef(r.ref, r.live) {
+	shifts, byLines := y.shiftsOf(key)
+	if !byLines && tooLittleRef(r.ref, r.live) {
 		return false // too little to tell yet
 	}
 	served := y.meta(key)
@@ -799,7 +849,13 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	if prev.stale() {
 		prev = nil // an older timing's result holds back nothing (rate, hysteresis)
 	}
-	m, vtt, r := y.fitAside(ctx, inner, hash, index, r, base, read, prev, complete)
+	var m syncMeta
+	var vtt []byte
+	if byLines {
+		m, vtt = shiftedByLines(shifts, base, mergeWindows(r.ref.Windows, r.live), ref.Probe.Duration)
+	} else {
+		m, vtt, r = y.fitAside(ctx, inner, hash, index, r, base, read, prev, complete)
+	}
 	ref, live = r.ref, r.live
 	provisional := !ref.Full && y.svc.cfg.LiveTiming && !complete
 	if provisional && !m.fits() && takesCopy(prev) {
@@ -831,7 +887,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 		}
 		return true
 	}
-	if keepStable(prev, m, base, ref.Probe.Duration, complete) {
+	if !byLines && keepStable(prev, m, base, ref.Probe.Duration, complete) {
 		if _, ok := y.result(key, base); ok {
 			if prev.Pre && len(live) > 0 {
 				showPre()
@@ -842,7 +898,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 			return true
 		}
 	}
-	if off, note := y.offSpeech(key, hash, index, base, prev, m, vtt, ref.Probe.Duration, complete); off {
+	if off, note := y.offSpeech(key, hash, index, base, prev, m, vtt, ref.Probe.Duration, complete); off && !byLines {
 		if _, ok := y.result(key, base); ok {
 			y.logHeld(key, inner, hash, index, prev, m, note, len(live), liveSecs)
 			y.keepRates(key, prev, m)
@@ -853,7 +909,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	// so until played audio backs it, also after the file opened: a re-fit then stores the same
 	// offsets again (keepStable), and that showed The Mentalist S03E16's pre-timed fit, 3 s off in
 	// the teaser, from 3 s on
-	pre := provisional && len(live) == 0 && (!y.livePlaying(syncFileKey(hash, index)) || prev != nil && prev.Pre)
+	pre := provisional && !byLines && len(live) == 0 && (!y.livePlaying(syncFileKey(hash, index)) || prev != nil && prev.Pre)
 	// A viewer keeps a replacement while one fits: the subtitle's fit does not swap the lines back
 	keepsAlt := prev != nil && prev.State == syncStateReplaced && m.fits() && y.watched(key)
 	wantsAlt := !m.fits() && !(provisional && m.Fit.linedUp() && (prev == nil || prev.State != syncStateReplaced))
@@ -902,7 +958,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 			if am != nil {
 				if a, ok := y.result(altKey, altBase); ok {
 					altVTT = a.VTT
-				} else if am.State == syncStateSynced {
+				} else if am.State == syncStateSynced || am.State == syncStateProven {
 					am = nil // its timed cues are gone from the cache: time it again
 				}
 			}
@@ -1277,12 +1333,16 @@ func logSync(inner, hash string, index int, m syncMeta, took time.Duration) {
 	if m.Pre {
 		extra += " (pre-timed: shown once the played audio backs it)"
 	}
+	missed := missedNote(f)
+	if m.LineShifts > 0 {
+		extra, missed = extra+" by the shifts of its lines", ""
+	}
 	live := ""
 	if m.LiveWindows > 0 {
 		live = fmt.Sprintf(" (%d live, %.0f s played)", m.LiveWindows, m.LiveSeconds)
 	}
 	log.Printf("subtitles: timing of %s on %s:%d: %s%s (scale %.4f, offsets %s, score %.2f over %.2f, peak %.2f%s; %s reference, %d windows%s, %s) id=%s",
-		shortSubID(inner), hash[:8], index, m.State, extra, f.Scale, offsetsText(f), f.Score, f.Base, f.Peak, missedNote(f),
+		shortSubID(inner), hash[:8], index, m.State, extra, f.Scale, offsetsText(f), f.Score, f.Base, f.Peak, missed,
 		m.Ref, m.Windows, live, took.Round(100*time.Millisecond), syncLogID(inner, hash, index))
 }
 
@@ -1510,9 +1570,7 @@ func (y *syncer) alternatives(hash string, index int, inner string) []string {
 	if err != nil {
 		return nil
 	}
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var out, cached []string
 	for _, s := range list {
 		in, _, _, ok := unwrapSyncID(s.ID)
@@ -1621,8 +1679,17 @@ func (y *syncer) reference(ctx context.Context, hash string, index int) (syncRef
 			return syncRef{}, ctx.Err()
 		}
 		starts := windowStarts(probe.Duration, syncWindowLen, r.MaxWindows)
+		waitPlaced(ctx)
+		if at := y.hearingStarts(hash, index, probe.Duration, r.MaxWindows, starts); at != nil {
+			starts = at
+		}
 		for _, at := range starts {
-			if w, speech, err := y.readWindow(ctx, hash, url, probe, at, r.bytesRead()); err == nil {
+			if linesProven(ctx) {
+				log.Printf("subtitles: timing reference of %s:%d: not needed after %d windows, %d MB: the lines are proven", hash[:8], index,
+					len(r.Windows), r.bytesRead()>>20)
+				return syncRef{}, errLinesProven
+			}
+			if w, speech, err := y.readWindow(ctx, hash, index, url, probe, at, r.bytesRead()); err == nil {
 				r.Windows = append(r.Windows, w)
 				r.Speech = append(r.Speech, speech...)
 			} else if ctx.Err() != nil {
@@ -2052,7 +2119,7 @@ func (y *syncer) addWindows(ctx context.Context, hash string, index int, starts 
 		if slices.ContainsFunc(r.Windows, func(w refWindow) bool { return math.Abs(w.Start-at) < syncWindowLen/2 }) {
 			continue // read meanwhile by another subtitle's timing
 		}
-		w, speech, err := y.readWindow(ctx, hash, url, r.Probe, at, r.bytesRead())
+		w, speech, err := y.readWindow(ctx, hash, index, url, r.Probe, at, r.bytesRead())
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -2091,16 +2158,27 @@ func (y *syncer) saveRef(fk string, st *syncRefState, r syncRef) {
 // of the own track comes with the speech of the same stretch (sync_owncheck.go; read again
 // right away, so mostly from the TorBox proxy's or TorrServer's cache) while the file's reads
 // (used bytes before this one) stay within syncByteBudget.
-func (y *syncer) readWindow(ctx context.Context, hash, url string, p mediaProbe, at float64, used int64) (refWindow, []refWindow, error) {
+func (y *syncer) readWindow(ctx context.Context, hash string, index int, url string, p mediaProbe, at float64, used int64) (refWindow, []refWindow, error) {
 	if !y.waitLine(ctx, hash) {
 		return refWindow{}, nil, ctx.Err()
+	}
+	speechOnly := p
+	speechOnly.OwnSub = -1
+	if own := y.ownFromIndex(hash, index, p); len(own) > 0 {
+		s, err := y.readOne(ctx, url, speechOnly, at)
+		if err != nil {
+			return refWindow{}, nil, err
+		}
+		own = slices.DeleteFunc(own, func(c span) bool { return c.end <= s.Start || c.start >= s.end() })
+		if w, ok := spanWindow(own, s.Start, len(s.Speech)); ok {
+			return w, []refWindow{s}, nil
+		}
+		return s, nil, nil
 	}
 	w, err := y.readOne(ctx, url, p, at)
 	if err != nil || w.Kind != "subs" || p.Audio < 0 || used+2*w.Read > syncByteBudget {
 		return w, nil, err
 	}
-	speechOnly := p
-	speechOnly.OwnSub = -1
 	if s, err := y.readOne(ctx, url, speechOnly, at); err == nil && s.Kind != "subs" {
 		return w, []refWindow{s}, nil
 	}
@@ -2115,7 +2193,7 @@ func (y *syncer) readOne(ctx context.Context, url string, p mediaProbe, at float
 		if err := ctx.Err(); err != nil {
 			return refWindow{}, err
 		}
-		return refWindow{}, errors.New("the file plays")
+		return refWindow{}, errFilePlays
 	}
 	timeout := syncWindowTimeout
 	if rate > 0 {
@@ -2123,7 +2201,66 @@ func (y *syncer) readOne(ctx context.Context, url string, p mediaProbe, at float
 	}
 	wctx, cancel := context.WithTimeout(context.WithValue(ctx, readRateKey{}, rate), timeout)
 	defer cancel()
-	return y.read(wctx, url, p, at, syncWindowLen)
+	if ctx.Value(patientReadKey{}) != nil {
+		var got readBytesNow
+		wctx, cancel = context.WithCancel(context.WithValue(context.WithValue(ctx, readRateKey{}, rate), readBytesKey{}, &got))
+		defer cancel()
+		go got.watch(wctx, cancel, timeout, p.Bitrate*syncWindowLen)
+	}
+	began := time.Now()
+	w, err := y.read(wctx, url, p, at, syncWindowLen)
+	if err != nil && wctx.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("%w (stopped after %s, %d MB)", err, time.Since(began).Round(time.Second), w.Read>>20)
+	}
+	return w, err
+}
+
+var errFilePlays = errors.New("the file plays")
+
+type (
+	patientReadKey struct{}
+	readBytesKey   struct{}
+)
+
+// readBytesNow counts the bytes of a read under way.
+type readBytesNow struct {
+	mu   sync.Mutex
+	used func() int64
+}
+
+func (r *readBytesNow) bytes() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.used == nil {
+		return 0
+	}
+	return r.used()
+}
+
+// countRead lets the read under ctx be watched.
+func countRead(ctx context.Context, used func() int64) {
+	if r, _ := ctx.Value(readBytesKey{}).(*readBytesNow); r != nil {
+		r.mu.Lock()
+		r.used = used
+		r.mu.Unlock()
+	}
+}
+
+// watch ends a read at its time limit, or at twice that when it started slowly (a torrent that has to find its
+// peers first) and at the pace of the last fifth would bring its bytes by then.
+func (r *readBytesNow) watch(ctx context.Context, cancel func(), limit time.Duration, need float64) {
+	wait := func(d time.Duration) bool { return sleepCtx(ctx, d) == nil }
+	if !wait(limit * 4 / 5) {
+		return
+	}
+	before := r.bytes()
+	if !wait(limit / 5) {
+		return
+	}
+	if now := r.bytes(); now > before && float64(now)+5*float64(now-before) >= need {
+		wait(limit)
+	}
+	cancel()
 }
 
 // windowStarts spreads reference windows over the file: from the opening scene to before the
@@ -2182,9 +2319,7 @@ func (y *syncer) knownFPS(hash string, index int) float64 {
 // fullReference returns the cues of a subtitle made for the file (shipped in the torrent, or
 // an embedded track or hash match already on disk) to time against, nil without one.
 func (y *syncer) fullReference(ctx context.Context, hash string, index int) []span {
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var files []torrFile
 	filesRead := false
 	for _, s := range list {
@@ -2193,6 +2328,9 @@ func (y *syncer) fullReference(ctx context.Context, hash string, index int) []sp
 		}
 		if _, _, _, wrapped := unwrapSyncID(s.ID); wrapped {
 			continue // timed by us, not made for the file
+		}
+		if key, err := syncKey(s.ID, hash, index); err == nil && y.ownFitOf(s.ID, hash, index) != 0 && y.knownOwn(key).State != ownFits {
+			continue // its lines sit elsewhere
 		}
 		source, _, ref, err := decodeID(s.ID)
 		if err != nil {
@@ -2294,17 +2432,41 @@ func (y *syncer) listed(subs []Sub, made map[string]bool, hash string, index int
 		}
 		subs[i].ID = wrapSyncID(s.ID, hash, index)
 	}
-	y.mu.Lock()
-	if len(y.lists) > 200 {
-		y.lists = map[string][]Sub{}
+	fk := syncFileKey(hash, index)
+	if !slices.Equal(y.listOf(fk), subs) {
+		y.keepList(fk, slices.Clone(subs))
+		y.writeLines("list|"+fk, subs)
 	}
-	y.lists[syncFileKey(hash, index)] = append([]Sub(nil), subs...)
-	y.mu.Unlock()
 	return subs
 }
 
+func (y *syncer) keepList(fk string, subs []Sub) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	if len(y.lists) > 200 {
+		y.lists = map[string][]Sub{}
+	}
+	y.lists[fk] = subs
+}
+
+// listOf is the file's last list, also from before a restart.
+func (y *syncer) listOf(fk string) []Sub {
+	y.mu.Lock()
+	list, ok := y.lists[fk]
+	y.mu.Unlock()
+	if ok {
+		return list
+	}
+	if b, found := y.svc.files.read(linesKind, "list|"+fk, ".json", 0); found {
+		_ = json.Unmarshal(b, &list)
+	}
+	y.keepList(fk, list)
+	return list
+}
+
 // fitOf is the stored timing result of a provider subtitle for the file: 1 fits (as served),
-// -1 does not fit, 0 unknown (also a result of an older timing: it is timed again when served).
+// fitProven fits by the proof of its lines, -1 does not fit, 0 unknown (also a result of an older
+// timing: it is timed again when served).
 func (y *syncer) fitOf(id, hash string, index int) int {
 	key, err := syncKey(id, hash, index)
 	if err != nil {
@@ -2314,12 +2476,26 @@ func (y *syncer) fitOf(id, hash string, index int) int {
 	switch {
 	case m == nil || m.stale():
 		return 0
+	case m.State == syncStateProven:
+		return fitProven
 	case m.fits():
 		return 1
 	case m.Live:
 		return 0 // may still fit once more of the file was played
 	case m.State == syncStateReplaced || m.State == syncStatePoor:
 		return -1
+	}
+	return 0
+}
+
+// patternOf is the share of its lines the pattern proved on the file, 0 when they are not proven.
+func (y *syncer) patternOf(id, hash string, index int) float64 {
+	key, err := syncKey(id, hash, index)
+	if err != nil {
+		return 0
+	}
+	if m := y.meta(key); m != nil && !m.stale() && m.State == syncStateProven && m.Lines != nil {
+		return m.Lines.Pattern
 	}
 	return 0
 }

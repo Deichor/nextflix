@@ -87,8 +87,10 @@ data class CueFile(
     val cues: List<Cue>,
     /** live or being timed: more / better cues follow, ask again (LIVE_CUES_POLL_MS) */
     val partial: Boolean = false,
-    /** X-Subtitle-Sync header value (original, pending, live, synced, unchanged, replaced, poor, failed; "-" none) */
+    /** X-Subtitle-Sync header value (original, pending, live, synced, unchanged, replaced, proven, poor, failed; "-" none) */
     val sync: String = "",
+    /** X-Subtitle-Proven (SubtitleRules.provenState), "" without the header */
+    val proven: String = "",
     /** AI translation: the lines at the position are still being translated (ask again after AI_CUES_POLL_MS) */
     val translating: Boolean = false,
     /** no cues because of a server or network error (often over in seconds), not a missing file */
@@ -122,6 +124,8 @@ data class SubtitleState(
     val delaySeconds: Double = 0.0,
     /** X-Subtitle-Sync of the last cue answer ("" before one) */
     val sync: String = "",
+    /** whether [cues] are proven on this file: SubtitleRules.PROVEN_YES, PROVEN_CHECKING, PROVEN_NO, "" (does not apply) */
+    val proven: String = "",
 ) {
     val selected: SubtitleTrack? get() = selectedId?.let { id -> tracks.firstOrNull { it.id == id } }
 

@@ -114,10 +114,25 @@ object SubtitleRules {
     fun retryMs(n: Int): Long = minOf(5 * 60 * 1000L, 5000L shl (n - 1).coerceIn(0, 20))
 
     /** X-Subtitle-Sync states whose timing no longer changes (docs/API.md). */
-    private val FINAL_SYNC = setOf("synced", "unchanged", "replaced", "poor", "original")
+    private val FINAL_SYNC = setOf("proven", "synced", "unchanged", "replaced", "poor", "original")
 
-    /** An answer of a subtitle file that will not change: complete and finally timed (only these are kept). */
-    fun finalCues(partial: Boolean, sync: String): Boolean = !partial && sync in FINAL_SYNC
+    const val PROVEN_YES = "yes"
+    const val PROVEN_CHECKING = "checking"
+    const val PROVEN_NO = "no"
+
+    /** What the proof job says about a subtitle: X-Subtitle-Proven (yes, checking, no), "" without the header. */
+    fun provenState(sync: String, proven: String): String = when {
+        sync == "proven" -> PROVEN_YES
+        proven == PROVEN_YES || proven == PROVEN_CHECKING || proven == PROVEN_NO -> proven
+        else -> ""
+    }
+
+    /** An answer of a subtitle file that will not change: complete, finally timed or judged by the proof job (only these are kept). */
+    fun finalCues(partial: Boolean, sync: String, proven: String = ""): Boolean = !partial &&
+        when (val state = provenState(sync, proven)) {
+            "" -> sync in FINAL_SYNC
+            else -> state != PROVEN_CHECKING
+        }
 
     /**
      * When to ask a subtitle file again (ms), null once its answer is final: partial every LIVE_CUES_POLL_MS
@@ -125,11 +140,17 @@ object SubtitleRules {
      * untimed in the first PENDING_FAST_FOR_MS after it was put on: [shownMs]), complete but with timing that may
      * still change (live, pending, failed) every PROVISIONAL_CUES_POLL_MS while the viewer watches.
      */
-    fun pollMs(partial: Boolean, sync: String, translating: Boolean = false, shownMs: Long = Long.MAX_VALUE): Long? = when {
+    fun pollMs(
+        partial: Boolean,
+        sync: String,
+        translating: Boolean = false,
+        shownMs: Long = Long.MAX_VALUE,
+        proven: String = "",
+    ): Long? = when {
         partial && translating -> SubtitleRepository.AI_CUES_POLL_MS
         partial && sync == "pending" && shownMs < SubtitleRepository.PENDING_FAST_FOR_MS -> SubtitleRepository.PENDING_CUES_POLL_MS
         partial -> SubtitleRepository.LIVE_CUES_POLL_MS
-        finalCues(false, sync) -> null
+        finalCues(false, sync, proven) -> null
         else -> SubtitleRepository.PROVISIONAL_CUES_POLL_MS
     }
 

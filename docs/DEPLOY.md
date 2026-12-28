@@ -10,6 +10,7 @@ All commands below run from the repository root (on Windows: inside WSL, e.g. `w
 | `deploy/docker-compose.yml` | the stack, project name `nextflix` |
 | `deploy/server.Dockerfile` | Go server, build context `server/`; runtime Debian slim + ffmpeg, user `nextflix` (UID/GID 999) |
 | `deploy/web.Dockerfile` | Next.js standalone build, build context `web/` |
+| `deploy/translate/` | offline subtitle translation service (Dockerfile, `models.json`) |
 | `deploy/config/server.env` | secrets for the server (copy from `server.env.example`, gitignored) |
 | `deploy/config/web.env` | web settings (copy from `web.env.example`, gitignored) |
 | `deploy/data/jackett/` | Jackett config, bind-mounted (gitignored); override with `JACKETT_CONFIG_DIR` |
@@ -41,19 +42,21 @@ Then open Jackett at `http://127.0.0.1:9117`, add indexers and paste its API key
 | `ALLOWED_ORIGINS` | no | extra CORS origins, comma separated; localhost, private IPs and `*.local` are always allowed |
 | `ALLOWED_HOSTS` | no | extra host names the server answers to (DNS rebinding guard); set the same list in `web.env` |
 | `TV_APP_KEY` | for the packaged TV app | written by `tv/webos/scripts/build.sh` on the first build and embedded in the app; the server only accepts the app's `Origin: null` requests with it |
+| `CLAUDE_CODE_OAUTH_TOKEN` | no | AI translation through your own Claude subscription instead of an API key; the output of `claude setup-token` (valid one year) |
 
-`PORT`, `DATABASE_URL` (`/app/data/nextflix.db`), `REDIS_URL`, `TORRSERVER_URL` and `JACKETT_URL` are set in the
-compose file and point at the other services.
+`PORT`, `DATABASE_URL` (`/app/data/nextflix.db`), `REDIS_URL`, `TORRSERVER_URL`, `JACKETT_URL` and `TRANSLATE_URL`
+are set in the compose file and point at the other services.
 
 ## Services, ports and volumes
 
 | Service | Image | Published | Networks | Data |
 |---|---|---|---|---|
-| `server` | built | `8252` (LAN) | frontend, backend, cache | volume `db` -> `/app/data` (SQLite) |
+| `server` | built | `8252` (LAN) | frontend, backend, cache, translate | volume `db` -> `/app/data` (SQLite) |
 | `web` | built | `3008`, `80` (LAN) | frontend | none |
 | `tvapp` | `nginx:1.30.5-alpine` | no | frontend | `tv/webos/dist` (read-only) |
 | `mdns` | built (`python:3.14.8-slim-trixie`) | `5353/udp` (host network) | host | none |
 | `redis` | `redis:8.10.2-alpine` (AOF, 512 MB LRU) | no | cache | volume `redis-data` |
+| `translate` | built (`node:24.21.0-alpine3.24`) | no | translate | none (models are in the image) |
 | `jackett` | `lscr.io/linuxserver/jackett:v0.24.2810-ls53` | `127.0.0.1:9117` | backend | `deploy/data/jackett` |
 | `flaresolverr` | `ghcr.io/flaresolverr/flaresolverr:v3.5.2` | no | backend | none |
 | `torrserver` | `ghcr.io/yourok/torrserver:MatriX.146` | `127.0.0.1:8090`, `41413` tcp+udp (peers) | backend | volume `torrserver-data` |
@@ -62,10 +65,13 @@ Keep the service name `flaresolverr`: Jackett's config points at `http://flareso
 
 Every third-party image is pinned to an exact tag; update by changing the tag (Jackett's in-container
 `AUTO_UPDATE` is off). Networks: `web` only reaches `server` and `tvapp` (`frontend`); Jackett, FlareSolverr and
-TorrServer sit on `backend`; Redis is alone with `server` on `cache`, an internal network without internet access.
-`server` waits for Redis' healthcheck (`redis-cli ping`) before it starts. Every service has a healthcheck; on
-`compose up`, `server` also waits for Jackett and TorrServer, Jackett for FlareSolverr and `web` for `server`. These
-waits are optional (`required: false`): an unhealthy one only logs a warning and does not block the stack.
+TorrServer sit on `backend`; Redis is alone with `server` on `cache` and `translate` alone with it on
+`translate`, both internal networks without internet access. `server` waits for Redis' healthcheck (`redis-cli
+ping`) before it starts. Every service has a healthcheck; on `compose up`, `server` also waits for Jackett and
+TorrServer, Jackett for FlareSolverr and `web` for `server`. These waits are optional (`required: false`): an
+unhealthy one only logs a warning and does not block the stack. Nothing waits for `translate`: the server works
+without it. It runs with a read-only file system, at most two cores, few CPU shares and 768 MB (about 25 MB when
+idle), so it never competes with playback.
 
 All services use `no-new-privileges` and json-file logs capped at 3 x 10 MB. All except Jackett drop every Linux
 capability; `redis` and `tvapp` add back only what their root entrypoints need to switch users. Jackett keeps the

@@ -44,7 +44,7 @@ type refWindow struct {
 	Start  float64 `json:"start"` // seconds of the file
 	Kind   string  `json:"kind"`  // "subs" (its own subtitle track) or "audio" (speech detection)
 	Speech []byte  `json:"speech"`
-	Read   int64   `json:"-"` // bytes of the file read for it (logs)
+	Read   int64   `json:"read,omitempty"` // bytes of the file read for it (syncByteBudget)
 }
 
 func (w refWindow) end() float64 { return w.Start + float64(len(w.Speech))/syncRate }

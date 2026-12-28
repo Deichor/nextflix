@@ -36,6 +36,8 @@ type mediaProbe struct {
 	OwnSub   int     `json:"text_sub"`
 	SubCodec string  `json:"sub_codec"`
 	Bitrate  float64 `json:"bitrate"` // bytes per second of the file (0 = unknown)
+	// Start is the file's first timestamp: the players count from it (not in probes saved before lines.go)
+	Start float64 `json:"start,omitempty"`
 }
 
 // picture reports whether the own subtitle track is a picture one (cues from packet times).
@@ -55,9 +57,10 @@ func (p mediaProbe) ownKind() string {
 
 type mediaProbeOutput struct {
 	Format struct {
-		Duration string `json:"duration"`
-		BitRate  string `json:"bit_rate"`
-		Size     string `json:"size"`
+		Duration  string `json:"duration"`
+		StartTime string `json:"start_time"`
+		BitRate   string `json:"bit_rate"`
+		Size      string `json:"size"`
 	} `json:"format"`
 	Streams []struct {
 		Index         int               `json:"index"`
@@ -90,6 +93,7 @@ func parseMediaProbe(out []byte) (mediaProbe, error) {
 	}
 	m := mediaProbe{Audio: -1, OwnSub: -1, SubCodec: "none"}
 	m.Duration, _ = strconv.ParseFloat(p.Format.Duration, 64)
+	m.Start, _ = strconv.ParseFloat(p.Format.StartTime, 64)
 	if br, _ := strconv.ParseFloat(p.Format.BitRate, 64); br > 0 {
 		m.Bitrate = br / 8
 	} else if size, _ := strconv.ParseFloat(p.Format.Size, 64); size > 0 && m.Duration > 0 {
@@ -243,6 +247,7 @@ func ffmpegSyncWindow(ctx context.Context, url string, p mediaProbe, start, leng
 		return refWindow{}, err
 	}
 	defer stop()
+	countRead(ctx, used)
 	w, err := readSyncWindow(ctx, capped, p, start, length)
 	w.Read = used()
 	return w, err
@@ -404,7 +409,11 @@ func readSyncWindow(ctx context.Context, url string, p mediaProbe, start, length
 		speech = speech[:frames]
 	}
 	if len(speech) < frames/2 {
-		return refWindow{}, fmt.Errorf("window at %.0fs: only %d frames read", start, len(speech))
+		short := fmt.Errorf("window at %.0fs: only %.1f s of %.0f read", start, float64(len(speech))/syncRate, length)
+		if err != nil {
+			short = fmt.Errorf("%w: %w", short, err)
+		}
+		return refWindow{}, short
 	}
 	return refWindow{Start: start, Kind: "audio", Speech: speech}, nil
 }

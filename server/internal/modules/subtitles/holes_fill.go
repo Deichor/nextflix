@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +24,8 @@ const (
 )
 
 // holeServed: timing states whose cues are on the file's timeline.
-var holeServed = map[string]bool{syncStateSynced: true, syncStateUnchanged: true, syncStateLive: true, syncStateReplaced: true}
+var holeServed = map[string]bool{syncStateSynced: true, syncStateUnchanged: true, syncStateLive: true, syncStateReplaced: true,
+	syncStateProven: true}
 
 // holeState is the last comparison of a subtitle served for a file.
 type holeState struct {
@@ -75,14 +77,7 @@ func (y *syncer) noteHoles(key, inner, hash string, index int, st holeState, set
 	if prev != nil && prev.Ref == st.Ref && sameHoles(prev.Holes, st.Holes) && (!settled || prev.Filled == st.Filled) {
 		return
 	}
-	if b, err := json.Marshal(st); err == nil {
-		if err := y.svc.files.write("synced", holeKey(key), ".json", b); err != nil {
-			log.Printf("subtitles: cache write: %v", err)
-		}
-	}
-	y.mu.Lock()
-	y.holes[key] = &st
-	y.mu.Unlock()
+	y.storeHoles(key, st)
 	if prev == nil && len(st.Holes) == 0 {
 		return
 	}
@@ -102,6 +97,17 @@ func (y *syncer) noteHoles(key, inner, hash string, index int, st holeState, set
 	}
 	log.Printf("subtitles: %s on %s:%d has holes against %s: %s%s", shortSubID(inner), hash[:8], index,
 		shortSubID(rawSubID(st.Ref)), strings.Join(parts, ", "), filled)
+}
+
+func (y *syncer) storeHoles(key string, st holeState) {
+	if b, err := json.Marshal(st); err == nil {
+		if err := y.svc.files.write("synced", holeKey(key), ".json", b); err != nil {
+			log.Printf("subtitles: cache write: %v", err)
+		}
+	}
+	y.mu.Lock()
+	y.holes[key] = &st
+	y.mu.Unlock()
 }
 
 func sameHoles(a, b []subHole) bool {
@@ -130,9 +136,7 @@ type holeRef struct {
 // without HI. The file's last list names the candidates.
 func (s *Service) holeReference(ctx context.Context, hash string, index int, lang string, download bool, t float64) (holeRef, bool) {
 	y := s.sync
-	y.mu.Lock()
-	list := y.lists[syncFileKey(hash, index)]
-	y.mu.Unlock()
+	list := y.listOf(syncFileKey(hash, index))
 	var made, fitting, untimed []Sub
 	for _, x := range list {
 		// A live track or a quota-blocked download only counts when its whole file is on disk
@@ -151,7 +155,7 @@ func (s *Service) holeReference(ctx context.Context, hash string, index int, lan
 			}
 		case wrapped && h == hash && i == index:
 			switch y.fitOf(inner, hash, index) {
-			case 1:
+			case fitProven, 1:
 				fitting = append(fitting, x)
 			case 0:
 				if s.hasFile(inner) || (download && x.Source != SourceOpenSubtitles) {
@@ -191,7 +195,7 @@ func (s *Service) holeReference(ctx context.Context, hash string, index int, lan
 			}
 			switch {
 			case a.Sync == "" || a.Sync == syncStateOriginal || a.Sync == syncStateSynced || a.Sync == syncStateUnchanged ||
-				a.Sync == syncStateLive:
+				a.Sync == syncStateLive || a.Sync == syncStateProven:
 				if a.Partial && a.Sync == "" {
 					continue // a track still being read
 				}
@@ -269,7 +273,7 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 		return a
 	}
 	st := s.settings.get()
-	aiOn := st.AITranslateEnabled && st.AnthropicAPIKey != ""
+	aiOn := st.AITranslateEnabled && s.aiKey(st) != ""
 	ref, ok := s.holeReference(ctx, hash, index, lang, aiOn, t)
 	if !ok {
 		if ref.pending && aiOn && !a.Partial {
@@ -292,17 +296,22 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 		s.sync.noteHoles(key, inner, hash, index, state, true)
 		return a
 	}
-	out, filled, pending, near := s.fillHoles(ctx, sub, ref, holes, hash, index, l, st.AnthropicAPIKey, t)
+	out, filled, pending, near := s.fillHoles(ctx, sub, ref, holes, hash, index, l, s.aiKey(st), t)
 	state.Filled = filled
 	s.sync.noteHoles(key, inner, hash, index, state, !pending)
 	a.Holes += fmt.Sprintf(", %d filled", filled)
 	partial := a.Partial || pending
 	vtt := renderVTT(out, partial)
 	if near {
-		vtt = []byte(strings.Replace(string(vtt), "WEBVTT\n\n", "WEBVTT\n\n"+AINote+"\n\n", 1))
+		vtt = noteTranslating(vtt)
 	}
 	a.VTT, a.Partial = vtt, partial
 	return a
+}
+
+// noteTranslating marks an answer whose lines at the player are still being translated.
+func noteTranslating(vtt []byte) []byte {
+	return []byte(strings.Replace(string(vtt), "WEBVTT\n\n", "WEBVTT\n\n"+AINote+"\n\n", 1))
 }
 
 // fillHoles translates the reference's lines in the holes into l and merges them with the
@@ -310,20 +319,40 @@ func (s *Service) withHoles(ctx context.Context, inner, hash string, index int, 
 func (s *Service) fillHoles(ctx context.Context, sub []liveCue, ref holeRef, holes []subHole, hash string, index int,
 	l AILanguage, apiKey string, t float64) (out []liveCue, filled int, pending, near bool) {
 	fill := holeLines(ref.cues, holes)
+	texts, pending, near := s.translateHoles(ctx, rawSubID(ref.id)+"|"+l.Code+"|"+holeJobKind, sub, ref.cues, fill, holes, hash, index, l, apiKey, t)
+	out = append([]liveCue(nil), sub...)
+	for i, c := range fill {
+		if texts[i].text != "" {
+			out = append(out, liveCue{start: c.start, end: c.end, text: texts[i].text})
+			filled++
+		}
+	}
+	return out, filled, pending, near
+}
+
+// holeText is the translation of a line in a hole; none: there will be none for now.
+type holeText struct {
+	text string
+	none bool
+}
+
+// translateHoles gives the lines fill of ref, which lie in the holes, the translations there are so far.
+func (s *Service) translateHoles(ctx context.Context, key string, sub, ref, fill []liveCue, holes []subHole, hash string, index int,
+	l AILanguage, apiKey string, t float64) (texts []holeText, pending, near bool) {
 	meta := s.sync.titleOf(hash, index)
-	j := s.ai.job(rawSubID(ref.id)+"|"+l.Code+"|"+holeJobKind, l, func() string { return s.aiTitle(meta) })
-	given := holeContext(ref.cues, fill, sub)
+	j := s.ai.job(key, l, func() string { return s.aiTitle(meta) })
+	given := holeContext(ref, fill, sub)
 	j.setGiven(given) // before the feed: no worker may ask them
 	j.mu.Lock()
 	j.focus, j.lastUsed, j.watched, j.opening = math.Max(t, 0), time.Now(), true, 0
 	j.mu.Unlock()
 	var around []liveCue
-	for _, c := range ref.cues {
+	for _, c := range ref {
 		if _, ok := given[c.text]; ok {
 			around = append(around, c)
 		}
 	}
-	j.feed(append(fill, around...))
+	j.feed(append(slices.Clone(fill), around...))
 	s.ai.kick(j, apiKey)
 
 	nearPending := func() bool {
@@ -356,21 +385,20 @@ func (s *Service) fillHoles(ctx context.Context, sub []liveCue, ref holeRef, hol
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	out = append([]liveCue(nil), sub...)
-	for _, c := range fill {
+	ok := j.keyErr == nil
+	texts = make([]holeText, len(fill))
+	for i, c := range fill {
 		text := j.done[c.text]
 		if text == "" && j.gaveUp[c.text] {
 			text = j.soft[c.text] // never the reference's own language
 		}
 		if text == "" {
 			pending = pending || !j.gaveUp[c.text]
-			continue
+			texts[i].none = !ok || j.gaveUp[c.text]
 		}
-		out = append(out, liveCue{start: c.start, end: c.end, text: text})
-		filled++
+		texts[i].text = text
 	}
-	ok := j.keyErr == nil
-	return out, filled, pending && ok, ok && nearPending()
+	return texts, pending && ok, ok && nearPending()
 }
 
 // holeContext gives the reference lines outside the holes the subtitle's own line at that time
@@ -398,16 +426,34 @@ func holeContext(ref, fill, sub []liveCue) map[string]string {
 
 // noteTitle records which title a file plays (the prompt context of its hole translations).
 func (y *syncer) noteTitle(hash string, index int, m aiMeta) {
+	fk := syncFileKey(hash, index)
+	if y.titleOf(hash, index) == m {
+		return
+	}
+	y.keepTitle(fk, m)
+	y.writeLines("title|"+fk, m)
+}
+
+func (y *syncer) keepTitle(fk string, m aiMeta) {
 	y.mu.Lock()
 	defer y.mu.Unlock()
 	if len(y.titles) > 1000 {
 		y.titles = map[string]aiMeta{}
 	}
-	y.titles[syncFileKey(hash, index)] = m
+	y.titles[fk] = m
 }
 
 func (y *syncer) titleOf(hash string, index int) aiMeta {
+	fk := syncFileKey(hash, index)
 	y.mu.Lock()
-	defer y.mu.Unlock()
-	return y.titles[syncFileKey(hash, index)]
+	m, ok := y.titles[fk]
+	y.mu.Unlock()
+	if ok {
+		return m
+	}
+	if b, found := y.svc.files.read(linesKind, "title|"+fk, ".json", 0); found {
+		_ = json.Unmarshal(b, &m)
+	}
+	y.keepTitle(fk, m)
+	return m
 }

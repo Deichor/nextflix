@@ -93,7 +93,7 @@ export default function AutoTranslateCard() {
       // An empty key falls back to the stored one on the server
       const typed = keyCleared ? '' : apiKey.trim();
       const r = await testAITranslate(typed);
-      setStatus({ kind: r.success ? 'ok' : 'error', text: r.success ? t('settings.aiKeyOk') : r.message });
+      setStatus({ kind: r.success ? 'ok' : 'error', text: r.success ? t(settings?.subscription ? 'settings.aiSubscriptionOk' : 'settings.aiKeyOk') : r.message });
       // A passing test of the stored key ends the pause on the server
       if (r.success && !typed) setSettings((s) => (s ? { ...s, error: undefined, error_kind: undefined, error_at: undefined } : s));
     } catch (err) {
@@ -109,7 +109,11 @@ export default function AutoTranslateCard() {
       ? t('settings.aiErrorCredit')
       : settings?.error_kind === 'key'
         ? t('settings.aiErrorKey')
-        : settings?.error || '';
+        : settings?.error_kind === 'login'
+          ? t('settings.aiErrorLogin')
+          : settings?.error_kind === 'limit'
+            ? t('settings.aiErrorLimit')
+            : settings?.error || '';
   const errorTime = settings?.error_at
     ? new Date(settings.error_at).toLocaleTimeString(intlLocale(locale), { hour: '2-digit', minute: '2-digit' })
     : '';
@@ -118,7 +122,7 @@ export default function AutoTranslateCard() {
     <SettingsCard
       title={t('settings.aiTitle')}
       summary={t('settings.aiSummary')}
-      badge={settings && !settings.api_key_set ? <StatusBadge state="notSet" /> : undefined}
+      badge={settings && !settings.api_key_set && !settings.subscription ? <StatusBadge state="notSet" /> : undefined}
     >
       {loadError !== null ? (
         <p className="text-sm text-[#e87c03]">{loadError || t('settings.couldNotLoad')}</p>
@@ -136,15 +140,19 @@ export default function AutoTranslateCard() {
             <Toggle checked={enabled} onChange={setEnabled} labelledBy="ai-enabled-label" />
           </div>
 
-          <SecretField
-            label={t('settings.apiKey')}
-            hint={t('settings.aiKeyHint', { model: 'Claude Haiku 5.5' })}
-            isSet={settings.api_key_set}
-            value={apiKey}
-            onChange={setApiKey}
-            cleared={keyCleared}
-            onClear={setKeyCleared}
-          />
+          {settings.subscription ? (
+            <p className="text-sm text-white">{t('settings.aiSubscription')}</p>
+          ) : (
+            <SecretField
+              label={t('settings.apiKey')}
+              hint={t('settings.aiKeyHint', { model: 'Claude Haiku 5.5' })}
+              isSet={settings.api_key_set}
+              value={apiKey}
+              onChange={setApiKey}
+              cleared={keyCleared}
+              onClear={setKeyCleared}
+            />
+          )}
 
           <div>
             <p className="text-sm text-white">{t('settings.aiLangs')}</p>
@@ -185,7 +193,9 @@ export default function AutoTranslateCard() {
 
           {usage && (
             <p className="text-xs text-[#8c8c8c]">
-              {t('settings.aiUsage', { lines: usage.lines, cost: usage.cost_usd.toFixed(usage.cost_usd < 1 ? 4 : 2) })}
+              {settings.subscription
+                ? t('settings.aiUsageLines', { lines: usage.lines })
+                : t('settings.aiUsage', { lines: usage.lines, cost: usage.cost_usd.toFixed(usage.cost_usd < 1 ? 4 : 2) })}
             </p>
           )}
           {settings.error && (
@@ -200,7 +210,7 @@ export default function AutoTranslateCard() {
             <button
               type="button"
               onClick={test}
-              disabled={testing || (!settings.api_key_set && !apiKey.trim()) || (keyCleared && !apiKey.trim())}
+              disabled={testing || (!settings.subscription && ((!settings.api_key_set && !apiKey.trim()) || (keyCleared && !apiKey.trim())))}
               className={secondaryButton}
             >
               {testing && <Loader2 className="h-4 w-4 animate-spin" />}

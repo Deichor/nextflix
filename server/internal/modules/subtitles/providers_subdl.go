@@ -21,6 +21,23 @@ const (
 	subdlDefaultDL  = "https://dl.subdl.com"
 )
 
+// subdlKeyHeader carries the API key of a download: without it SubDL asks for a token that only its
+// web pages give (403 download_token_required).
+const subdlKeyHeader = "X-Api-Key"
+
+// newSubDLClient sends that header to no other site a redirect names.
+func newSubDLClient() *upstream.Client {
+	return newProviderClient(true, true, func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if u, from := req.URL, via[0].URL; u.Hostname() != from.Hostname() || u.Scheme != from.Scheme {
+			req.Header.Del(subdlKeyHeader)
+		}
+		return nil
+	})
+}
+
 // subDL talks to the SubDL API (search) and its download host (zip packs or raw unpacked files).
 type subDL struct {
 	api, dl string
@@ -189,7 +206,7 @@ func (d *subDL) query(ctx context.Context, v url.Values) ([]subdlSub, error) {
 
 var subdlURL = regexp.MustCompile(`^/subtitle/[A-Za-z0-9_-]+(?:\.zip|/[A-Za-z0-9_-]+)$`)
 
-// subdlPath drops the query SubDL appends to file URLs (it carries the API key; downloads work without it).
+// subdlPath drops the query SubDL appends to file URLs: it carries the API key, which must not get into an id.
 func subdlPath(u string) string {
 	if i := strings.IndexByte(u, '?'); i >= 0 {
 		return u[:i]
@@ -257,13 +274,17 @@ func (d *subDL) toCandidates(subs []subdlSub, q Query) []candidate {
 }
 
 // fetch downloads ref: "/subtitle/x.zip[|season|episode]" (a pack) or "/subtitle/n/file|name" (raw).
-func (d *subDL) fetch(ctx context.Context, ref, lang string) ([]byte, string, error) {
+func (d *subDL) fetch(ctx context.Context, ref, lang string, st Settings) ([]byte, string, error) {
 	parts := strings.Split(ref, "|")
 	path := parts[0]
 	if !subdlURL.MatchString(path) {
 		return nil, "", errors.New("bad SubDL file id")
 	}
-	raw, err := getBytes(ctx, d.http, d.dl+path, nil)
+	header := http.Header{}
+	if st.SubDLAPIKey != "" {
+		header.Set(subdlKeyHeader, st.SubDLAPIKey)
+	}
+	raw, err := getBytes(ctx, d.http, d.dl+path, header)
 	if err != nil {
 		return nil, "", fmt.Errorf("SubDL download: %w", err)
 	}

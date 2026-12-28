@@ -19,6 +19,8 @@ interface Props {
   originalLang?: string;
   subtitles: SubtitleItem[] | null;
   subtitleId: string | null;
+  /** The chosen subtitle's lines could not be proven on this file: its row says so */
+  notVerified?: boolean;
   onSubtitle: (id: string | null) => void;
   /** Subtitle timing in seconds (+ later, - earlier) */
   subDelay: number;
@@ -52,7 +54,7 @@ function delayText(d: number, locale: string): string {
 // "Subtitle timing" (while a subtitle is on) shifts it with Left / Right. "Subtitle appearance" at the end
 // of the list swaps in the style view (Left / Right or OK change a value).
 // Closes on a click outside (the backdrop), Back, Left past the audio column and after PANEL_IDLE_MS.
-export default function AudioSubtitlePanel({ audioTracks, audio, onAudio, originalLang, subtitles, subtitleId, onSubtitle, subDelay, onSubDelay, subAlt, onSubAlt, onClose, onStyling }: Props) {
+export default function AudioSubtitlePanel({ audioTracks, audio, onAudio, originalLang, subtitles, subtitleId, notVerified, onSubtitle, subDelay, onSubDelay, subAlt, onSubAlt, onClose, onStyling }: Props) {
   const { t, locale } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<'tracks' | 'style'>('tracks');
@@ -213,6 +215,7 @@ export default function AudioSubtitlePanel({ audioTracks, audio, onAudio, origin
                         <span className="panel-label">
                           {normLang(s.language) ? languageName(locale, code) : s.label || s.language}
                           {s.source === 'ai' ? ` · ${t('player.subAi')}` : ''}
+                          {!!notVerified && isActive && <span className="panel-note"> {t('player.subNotVerified')}</span>}
                         </span>
                       </button>
                     );

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import okhttp3.Response
 import java.io.IOException
 import kotlin.math.floor
 
@@ -56,8 +57,8 @@ class SubtitleRepository(private val core: Core) {
     /**
      * GET /api/subtitles/file?id=[&t=] parsed from WebVTT (cue text kept as sent; SubtitleOverlay reads its
      * <i>, <b>, <u> markup and entities). [at]: the viewer's position (s) so a live embedded track is read from
-     * there. Recognizes the "NOTE nextflix-partial" / "NOTE nextflix-ai-translating" markers, X-Subtitle-Sync and
-     * X-Subtitle-Holes. Final answers (complete, final timing: SubtitleRules.finalCues) are kept in a small LRU
+     * there. Recognizes the "NOTE nextflix-partial" / "NOTE nextflix-ai-translating" markers, X-Subtitle-Sync,
+     * X-Subtitle-Proven and X-Subtitle-Holes. Final answers (complete, final timing: SubtitleRules.finalCues) are kept in a small LRU
      * (5 files); 5xx / network errors give `failed = true`.
      */
     suspend fun cues(id: String, at: Double? = null): CueFile {
@@ -65,23 +66,7 @@ class SubtitleRepository(private val core: Core) {
         val t = at?.takeIf { it > 0 }?.let { floor(it).toLong() }
         val file = try {
             val res = core.api.raw("GET", "/api/subtitles/file", mapOf("id" to id, "t" to t))
-            // Read and closed off the main thread (closing an unread body may touch the socket), even when cancelled
-            val (code, body) = withContext(NonCancellable + Dispatchers.IO) {
-                res.use { it.code to it.body.string() }
-            }
-            val ok = code in 200..299
-            val text = if (ok) body else ""
-            val cues = if (text.isEmpty()) emptyList() else withContext(Dispatchers.Default) { Vtt.parse(text) }
-            CueFile(
-                cues = cues,
-                partial = Vtt.PARTIAL_NOTE in text,
-                sync = SubsLog.syncValue(res.header("X-Subtitle-Sync")),
-                translating = Vtt.AI_NOTE in text,
-                failed = code >= 500,
-                status = code,
-                ai = !ok && AI_ERROR.containsMatchIn(body),
-                holes = res.header("X-Subtitle-Holes").orEmpty(),
-            )
+            read(res)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
@@ -91,7 +76,7 @@ class SubtitleRepository(private val core: Core) {
         } catch (e: RuntimeException) {
             CueFile(emptyList(), sync = SubsLog.SYNC_NONE, failed = true, status = 0)
         }
-        if (file.cues.isNotEmpty() && SubtitleRules.finalCues(file.partial, file.sync)) synchronized(cueCache) { cueCache[id] = file }
+        if (file.cues.isNotEmpty() && SubtitleRules.finalCues(file.partial, file.sync, file.proven)) synchronized(cueCache) { cueCache[id] = file }
         return file
     }
 
@@ -111,6 +96,28 @@ class SubtitleRepository(private val core: Core) {
     }
 
     companion object {
+        /** The answer of /api/subtitles/file; closes it. */
+        internal suspend fun read(res: Response): CueFile {
+            // Read and closed off the main thread (closing an unread body may touch the socket), even when cancelled
+            val (code, body) = withContext(NonCancellable + Dispatchers.IO) {
+                res.use { it.code to it.body.string() }
+            }
+            val ok = code in 200..299
+            val text = if (ok) body else ""
+            val cues = if (text.isEmpty()) emptyList() else withContext(Dispatchers.Default) { Vtt.parse(text) }
+            return CueFile(
+                cues = cues,
+                partial = Vtt.PARTIAL_NOTE in text,
+                sync = SubsLog.syncValue(res.header("X-Subtitle-Sync")),
+                proven = SubsLog.provenValue(res.header("X-Subtitle-Proven")),
+                translating = Vtt.AI_NOTE in text,
+                failed = code >= 500,
+                status = code,
+                ai = !ok && AI_ERROR.containsMatchIn(body),
+                holes = res.header("X-Subtitle-Holes").orEmpty(),
+            )
+        }
+
         /** a live (partial) subtitle file is fetched again this often while it plays */
         const val LIVE_CUES_POLL_MS = 15_000L
         /** an untimed (pending) partial answer is asked again this often in the first minutes after it was put on */

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { activeCues, type Cue } from '../lib/subtitles';
 import { subStyleClass, useSubtitleStyle } from '../lib/subtitleStyle';
+import { CueFeed } from './cueSwitch';
 import { cueCheckDelay } from './cueTiming';
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', lrm: '', rlm: '' };
@@ -60,8 +61,12 @@ export function SubtitleSample({ text }: { text: string }) {
 // up right after each cue boundary (cueTiming.ts) and at least every 100 ms (seeks, restarts).
 // A fixed 100 ms poll showed cues 50 ms late on average, up to 100 ms; far cheaper than every frame.
 // `sample` shows while no cue does (live preview of the appearance settings).
-export default function SubtitleOverlay({ cues, time, raised, sample, previewing }: {
+export default function SubtitleOverlay({ track, cues, proven, time, raised, sample, previewing }: {
+  /** The subtitle's id */
+  track: string | null;
   cues: Cue[];
+  /** cues are the subtitle's proven lines: taken over without a jump (cueSwitch.ts) */
+  proven: boolean;
   time: () => number;
   raised: boolean;
   sample?: string;
@@ -70,25 +75,28 @@ export default function SubtitleOverlay({ cues, time, raised, sample, previewing
   const style = useSubtitleStyle();
   const [shown, setShown] = useState<Cue[]>([]);
   const [scrim, setScrim] = useState(false);
+  const feedRef = useRef<CueFeed | null>(null);
   const on = shown.length > 0 || !!sample;
 
   useEffect(() => {
     if (cues.length === 0) { setShown([]); return; }
-    let lastKey = '';
+    const feed = feedRef.current || (feedRef.current = new CueFeed(activeCues));
+    // The first check always sets the lines: one that the new list lacks must go
+    let lastKey: string | null = null;
     let id: ReturnType<typeof setTimeout>;
     const tick = () => {
       const t = time();
-      const now = activeCues(cues, t);
+      const { list, shown: now } = feed.at(track, cues, proven, t);
       const key = now.map(c => c.start).join('|');
       if (key !== lastKey) {
         lastKey = key;
         setShown(now);
       }
-      id = setTimeout(tick, cueCheckDelay(cues, t));
+      id = setTimeout(tick, cueCheckDelay(list, t));
     };
     tick();
     return () => clearTimeout(id);
-  }, [cues, time]);
+  }, [track, cues, proven, time]);
 
   // The dimmed band stays through short gaps between cues instead of blinking
   useEffect(() => {

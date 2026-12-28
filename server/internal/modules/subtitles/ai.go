@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,6 +85,9 @@ func foreignScript(text, lang string) bool {
 // serveAI answers a file request of an AI subtitle: the source as served for the player (timed
 // for the file when it is a provider subtitle) with the translated lines.
 func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (FileAnswer, error) {
+	if source, hash, index, ok := offlineRef(ref); ok && lang == linesLang {
+		return s.serveOffline(ctx, source, hash, index, t)
+	}
 	metaStr, src, ok := strings.Cut(ref, "|")
 	meta, ok2 := parseAIMeta(metaStr)
 	l, ok3 := aiLanguage(lang)
@@ -95,7 +99,7 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 		return FileAnswer{}, ErrBadID
 	}
 	st := s.settings.get()
-	if !st.AITranslateEnabled || st.AnthropicAPIKey == "" {
+	if !st.AITranslateEnabled || s.aiKey(st) == "" {
 		return FileAnswer{}, ErrAIOff
 	}
 	// A source that does not fit the playing file is not worth translating: another one is taken
@@ -105,10 +109,18 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 			src, raw = alt, rawSubID(alt)
 		}
 	}
-	// The source exactly as the player would get it: its timing (and later re-timing) is the translation's
-	a, err := s.fileFor(ctx, src, t, false)
-	if err != nil {
-		return FileAnswer{}, err
+	// The source on the file's proven lines, else exactly as the player would get it: its timing (and later
+	// re-timing) is the translation's
+	a, placed := s.sync.onLines(ctx, src, l.Code)
+	if !placed {
+		w := a
+		var err error
+		if a, err = s.fileFor(ctx, src, t, false); err != nil {
+			return FileAnswer{}, err
+		}
+		if a.Proven, a.unsettled = w.Proven, a.unsettled || w.unsettled; w.Proven == "" {
+			a = s.sync.ownOnLines(src, l.Code, a)
+		}
 	}
 	cues := aiCues(a.VTT)
 	j := s.ai.job(raw+"|"+l.Code, l, func() string { return s.aiTitle(meta) })
@@ -116,7 +128,7 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 	j.focus, j.lastUsed, j.watched, j.opening = math.Max(t, 0), time.Now(), true, 0
 	j.mu.Unlock()
 	j.feed(cues)
-	s.ai.kick(j, st.AnthropicAPIKey)
+	s.ai.kick(j, s.aiKey(st))
 	if meta.MediaType == "tv" {
 		s.aiPrefetchNext(meta, l)
 	}
@@ -149,7 +161,7 @@ func (s *Service) serveAI(ctx context.Context, lang, ref string, t float64) (Fil
 	if translating {
 		vtt = []byte(strings.Replace(string(vtt), "WEBVTT\n\n", "WEBVTT\n\n"+AINote+"\n\n", 1))
 	}
-	return FileAnswer{VTT: vtt, Partial: partial, Sync: a.Sync}, nil
+	return FileAnswer{VTT: vtt, Partial: partial, Sync: a.Sync, Proven: a.Proven, unsettled: a.unsettled}, nil
 }
 
 // aiTitle is the prompt context of a title: name, genres and a short story.
@@ -233,13 +245,13 @@ func (s *Service) aiPrefetchNext(m aiMeta, lang AILanguage) {
 		}
 		j.mu.Unlock()
 		j.feed(aiCues(vtt))
-		s.ai.kick(j, st.AnthropicAPIKey)
+		s.ai.kick(j, s.aiKey(st))
 	}()
 }
 
 // aiTargets are the languages an AI translation may be listed for ("profile" is the viewer's).
 func (s *Service) aiTargets(st Settings, q Query) []string {
-	if !st.AITranslateEnabled || st.AnthropicAPIKey == "" {
+	if !st.AITranslateEnabled || s.aiKey(st) == "" {
 		return nil
 	}
 	var out []string
@@ -297,26 +309,25 @@ func (s *Service) addAI(subs []Sub, q Query, targets []string) []Sub {
 			continue
 		}
 		meta := aiMeta{q.MediaType, q.TmdbID, q.Season, q.Episode}
-		item := Sub{ID: aiID(lang, meta, src.ID), Source: SourceAI, Language: lang, Label: langLabel(lang),
-			Release: src.Release, Synced: src.Synced, Author: "Claude", AIFrom: src.Language}
-		order := func(l string) int {
-			for i, v := range q.Langs {
-				if v == l {
-					return i
-				}
-			}
-			return len(q.Langs)
-		}
-		at := len(subs)
-		for i, x := range subs {
-			if order(x.Language) > order(lang) {
-				at = i
-				break
-			}
-		}
-		subs = append(subs[:at], append([]Sub{item}, subs[at:]...)...)
+		subs = insertSub(subs, q.Langs, Sub{ID: aiID(lang, meta, src.ID), Source: SourceAI, Language: lang, Label: langLabel(lang),
+			Release: src.Release, Synced: src.Synced, Author: "Claude", AIFrom: src.Language})
 	}
 	return subs
+}
+
+// insertSub puts a translation after the listed subtitles of its language.
+func insertSub(subs []Sub, langs []string, item Sub) []Sub {
+	order := func(l string) int {
+		if i := slices.Index(langs, l); i >= 0 {
+			return i
+		}
+		return len(langs)
+	}
+	at := slices.IndexFunc(subs, func(x Sub) bool { return order(x.Language) > order(item.Language) })
+	if at < 0 {
+		at = len(subs)
+	}
+	return slices.Insert(subs, at, item)
 }
 
 // rawSubID is the provider id of a listed subtitle (without the file it is timed for).
@@ -396,15 +407,12 @@ func (y *syncer) poorFor(inner, hash string, index int) bool {
 // aiAlternative is another source for a translation into lang than src (which does not fit the
 // file), from the file's last list; an OpenSubtitles download may be used for it.
 func (s *Service) aiAlternative(src, hash string, index int, lang string) string {
-	s.sync.mu.Lock()
-	list := s.sync.lists[syncFileKey(hash, index)]
 	var others []Sub
-	for _, x := range list {
+	for _, x := range s.sync.listOf(syncFileKey(hash, index)) {
 		if x.ID != src {
 			others = append(others, x)
 		}
 	}
-	s.sync.mu.Unlock()
 	if alt := s.pickAISource(others, lang); alt != nil {
 		return alt.ID
 	}
@@ -503,11 +511,11 @@ func (t *aiTranslator) usage() AIUsageView {
 	return v
 }
 
-// TestAIKey sends a tiny request with key (empty: the stored one).
+// TestAIKey sends a tiny request with key (empty: the subscription or the stored one).
 func (s *Service) TestAIKey(ctx context.Context, key string) error {
-	stored := s.settings.get().AnthropicAPIKey
+	stored := s.aiKey(s.settings.get())
 	key = strings.TrimSpace(key)
-	if key == "" {
+	if key == "" || s.cfg.ClaudeToken != "" {
 		key = stored
 	}
 	if key == "" {

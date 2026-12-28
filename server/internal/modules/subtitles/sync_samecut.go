@@ -118,7 +118,10 @@ func (y *syncer) sameCutFits(ctx context.Context, inner, hash string, index int,
 			continue
 		}
 		c := *m // a pre-timed fit stays so until played audio backs it
-		c.Live, c.LiveWindows, c.LiveSeconds, c.SameCut, c.SameSpeech, c.RateWindows = true, 0, 0, o.fk, false, 0
+		c.Live, c.LiveWindows, c.LiveSeconds, c.SameCut, c.SameSpeech, c.RateWindows, c.LineShifts = true, 0, 0, o.fk, false, 0, 0
+		if c.Lines = nil; c.State == syncStateProven {
+			c.State = syncStateSynced // proven for its own file only
+		}
 		var vtt []byte
 		if c.State != syncStateUnchanged {
 			vtt = a.VTT

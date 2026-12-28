@@ -13,7 +13,7 @@ object SubsLog {
     enum class Why(val token: String) { Open("open"), Poll("poll"), User("user"), Auto("auto"), Fallback("fallback") }
 
     /** One answer of a subtitle file as shown. */
-    data class Shown(val id: String, val cues: List<Cue>, val partial: Boolean, val sync: String)
+    data class Shown(val id: String, val cues: List<Cue>, val partial: Boolean, val sync: String, val proven: String = "")
 
     /**
      * How an answer moved the cues of another ([cueShift]): the median start change of the cues matched by text
@@ -83,6 +83,12 @@ object SubsLog {
         return if (h.isNotEmpty()) token(h, 16) else SYNC_NONE
     }
 
+    /** X-Subtitle-Proven as logged, "" without one (an older server, a language without proof). */
+    fun provenValue(header: String?): String {
+        val h = header?.trim().orEmpty()
+        return if (h.isNotEmpty()) token(h, 16) else ""
+    }
+
     /** Start of the first and the last cue (0.1 s). */
     fun cueSpan(cues: List<Cue>): Pair<Double, Double>? =
         if (cues.isEmpty()) null else round1(cues.first().start) to round1(cues.last().start)
@@ -129,17 +135,18 @@ object SubsLog {
 
     /**
      * Whether an answer is worth a `subs` event against the last logged one ([sinceMs] ago): another subtitle,
-     * the first cues, partial or sync changed, cues replaced, or moved (at once near [at], the file time shown, else
+     * the first cues, partial, sync or proven changed, cues replaced, or moved (at once near [at], the file time shown, else
      * at most every [MOVE_LOG_MS], the moves then add up). A live track that only grew is not.
      */
     fun change(prev: Shown?, next: Shown, sinceMs: Long = Long.MAX_VALUE, at: Double? = null): Change {
         if (prev == null || prev.id != next.id) return Change(true)
-        if (prev.cues === next.cues) return Change(prev.partial != next.partial || prev.sync != next.sync)
+        val state = prev.partial != next.partial || prev.sync != next.sync || prev.proven != next.proven
+        if (prev.cues === next.cues) return Change(state)
         val s = cueShift(prev.cues, next.cues, at)
         val moves = s.takeIf { it.moved > 0 }
         // Most old cues gone: the server served another subtitle
         val replaced = prev.cues.isNotEmpty() && s.matched < minOf(prev.cues.size, next.cues.size) / 2.0
-        if (prev.partial != next.partial || prev.sync != next.sync || replaced) return Change(true, moves)
+        if (state || replaced) return Change(true, moves)
         if (moves != null) return if (sinceMs >= MOVE_LOG_MS || (moves.near ?: 0) > 0) Change(true, moves) else Change(false)
         return Change(prev.cues.isEmpty() && next.cues.isNotEmpty())
     }
@@ -156,6 +163,7 @@ object SubsLog {
                 put("name", token(item.release.ifEmpty { item.label }))
             }
             put("sync", shown.sync)
+            if (shown.proven.isNotEmpty()) put("proven", shown.proven)
             put("why", why.token)
             cueSpan(shown.cues)?.let { (first, last) ->
                 put("first", first)
@@ -163,7 +171,8 @@ object SubsLog {
             }
             put("subdelay", delay)
             if (moves != null) {
-                moves.shift?.let { put("shift", it) }
+                // With `proven` there is no room for it (16 fields at most); mshift tells the move
+                if (shown.proven.isEmpty()) moves.shift?.let { put("shift", it) }
                 put("moved", moves.moved)
                 moves.from?.let { put("mfrom", it) }
                 moves.to?.let { put("mto", it) }

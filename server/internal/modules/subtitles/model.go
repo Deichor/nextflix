@@ -79,12 +79,14 @@ type SettingsView struct {
 		Enabled bool `json:"enabled"`
 	} `json:"yifysubtitles"`
 	AI struct {
-		Enabled   bool         `json:"enabled"`
-		APIKeySet bool         `json:"api_key_set"`
-		Langs     []string     `json:"langs"` // "profile" or language codes
-		Languages []AILanguage `json:"languages"`
-		Model     string       `json:"model"`
-		Usage     AIUsageView  `json:"usage"`
+		Enabled   bool `json:"enabled"`
+		APIKeySet bool `json:"api_key_set"`
+		// The server signs in with the owner's Claude subscription; the API key is not used
+		Subscription bool         `json:"subscription"`
+		Langs        []string     `json:"langs"` // "profile" or language codes
+		Languages    []AILanguage `json:"languages"`
+		Model        string       `json:"model"`
+		Usage        AIUsageView  `json:"usage"`
 		// The key or account error that holds the translation (empty without one)
 		Error     string `json:"error,omitempty"`
 		ErrorKind string `json:"error_kind,omitempty"`
@@ -196,8 +198,11 @@ type candidate struct {
 	MultiCD      bool
 	MovieHashHit bool
 	Pack         bool // a season pack (its names need not name the episode)
-	// AutoSync is the timing result for the playing file: 1 fits once timed, -1 does not fit
+	// AutoSync is the timing result for the playing file: 1 fits once timed, fitProven by the proof
+	// of its lines, -1 does not fit (also a subtitle of the file's own whose lines sit elsewhere)
 	AutoSync int
+	// Pattern is the share of a proven subtitle's lines that the pattern of the file's lines proves
+	Pattern float64
 }
 
 var langLabels = map[string]string{

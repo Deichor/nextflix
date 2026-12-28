@@ -46,15 +46,23 @@ export const AI_CUES_POLL_MS = 3000;
 export const PROVISIONAL_CUES_POLL_MS = 60000;
 
 // X-Subtitle-Sync states whose timing no longer changes (docs/API.md)
-const FINAL_SYNC = ['synced', 'unchanged', 'replaced', 'poor', 'original'];
+const FINAL_SYNC = ['proven', 'synced', 'unchanged', 'replaced', 'poor', 'original'];
 
-/** An answer of a subtitle file that will not change: complete and finally timed (only these are kept). */
-export function finalCues(f: { partial: boolean; sync: string }): boolean {
-  return !f.partial && FINAL_SYNC.indexOf(f.sync) >= 0;
+/** What the proof job says about a subtitle: X-Subtitle-Proven (yes, checking, no), '' without the header */
+export function provenState(f: { sync: string; proven?: string }): 'yes' | 'checking' | 'no' | '' {
+  if (f.sync === 'proven') return 'yes';
+  return f.proven === 'yes' || f.proven === 'checking' || f.proven === 'no' ? f.proven : '';
+}
+
+/** An answer of a subtitle file that will not change: complete, finally timed or judged by the proof job (only these are kept). */
+export function finalCues(f: { partial: boolean; sync: string; proven?: string }): boolean {
+  if (f.partial) return false;
+  const proven = provenState(f);
+  return proven ? proven !== 'checking' : FINAL_SYNC.indexOf(f.sync) >= 0;
 }
 
 /** When to ask a subtitle file again (ms), null once its answer is final; shownMs: since the subtitle was put on. */
-export function cuePollMs(f: { partial: boolean; sync: string; translating?: boolean }, shownMs = Infinity): number | null {
+export function cuePollMs(f: { partial: boolean; sync: string; proven?: string; translating?: boolean }, shownMs = Infinity): number | null {
   if (f.partial) {
     if (f.translating) return AI_CUES_POLL_MS;
     return f.sync === 'pending' && shownMs < PENDING_FAST_FOR_MS ? PENDING_CUES_POLL_MS : LIVE_CUES_POLL_MS;

@@ -37,3 +37,12 @@ test('another track never shows the old lines, and an empty list shows nothing',
   assert.deepEqual(shownCues(active, []), []);
   assert.deepEqual(shownCues(null, old), []);
 });
+
+test('the proven lines of the same subtitle keep the lines on screen until the next frame', () => {
+  const old = track();
+  const active = { cues: old, t: 4.5, shown: activeCues(old, 4.5) };
+  const proven = [{ start: 6, end: 8, text: 'two' }];
+  assert.equal(shownCues(active, proven, true), active.shown);
+  assert.deepEqual(shownCues(active, [], true), []);
+  assert.deepEqual(shownCues(null, proven, true), []);
+});

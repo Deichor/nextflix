@@ -2,7 +2,7 @@ import { getApiUrl } from '@/shared/lib/api';
 import { intlLocale, type Locale } from '@/shared/i18n/core';
 import { type SubtitleSize } from '@/features/settings/playerPrefs';
 import { normLang } from '@/features/watch/lang';
-import { SYNC_NONE, syncValue } from '@/features/watch/subsLog';
+import { SYNC_NONE, provenValue, syncValue } from '@/features/watch/subsLog';
 import { finalCues } from '@/features/watch/cuePoll';
 
 export { normLang };
@@ -269,7 +269,7 @@ export interface Cue {
 }
 
 // Final answers, asked again after CUE_CACHE_MS (the server may have timed the file better since)
-const cueCache = new LruCache<string, { at: number; file: Promise<{ cues: Cue[]; sync: string }> }>(CACHE_MAX);
+const cueCache = new LruCache<string, { at: number; file: Promise<{ cues: Cue[]; sync: string; proven?: string }> }>(CACHE_MAX);
 const CUE_CACHE_MS = 10 * 60 * 1000;
 // Subtitle files that could not be loaded, by id: not asked again before `until`
 const failedFiles = new Map<string, { why: SubtitleFailure; until: number; errors: number }>();
@@ -311,6 +311,8 @@ export interface SubtitleFile {
   partial: boolean;
   /** X-Subtitle-Sync for the playback log ("hidden" when the browser hides it, see subsLog.ts) */
   sync: string;
+  /** X-Subtitle-Proven (see provenState), undefined without the header */
+  proven?: string;
   failed?: SubtitleFailure;
   /** AI translation: the lines at the position are still being translated */
   translating?: boolean;
@@ -319,7 +321,7 @@ export interface SubtitleFile {
 /** poll: the file answered before (a partial one asked again); a failure now is temporary and not remembered */
 export function fetchSubtitleFile(id: string, at?: number, poll = false): Promise<SubtitleFile> {
   const hit = cueCache.get(id);
-  if (hit && Date.now() - hit.at < CUE_CACHE_MS) return hit.file.then(c => ({ cues: c.cues, partial: false, sync: c.sync }));
+  if (hit && Date.now() - hit.at < CUE_CACHE_MS) return hit.file.then(c => ({ cues: c.cues, partial: false, sync: c.sync, proven: c.proven }));
   if (hit) cueCache.delete(id);
   // A file that failed is not asked again for a while (every seek reloads the cues)
   const bad = poll ? undefined : failedFiles.get(id);
@@ -331,7 +333,8 @@ export function fetchSubtitleFile(id: string, at?: number, poll = false): Promis
       if (res.ok) {
         const text = await res.text();
         failedFiles.delete(id);
-        return { cues: parseVtt(text), partial: text.includes(PARTIAL_NOTE), sync, translating: text.includes(AI_NOTE) };
+        const proven = provenValue(res.headers.get('X-Subtitle-Proven'));
+        return { cues: parseVtt(text), partial: text.includes(PARTIAL_NOTE), sync, proven, translating: text.includes(AI_NOTE) };
       }
       const body = await res.json().catch(() => null) as { quota?: boolean; reset_at?: string; ai?: boolean } | null;
       const why: SubtitleFailure = body?.ai ? 'ai'
@@ -345,7 +348,7 @@ export function fetchSubtitleFile(id: string, at?: number, poll = false): Promis
       return { cues: [], partial: false, sync: SYNC_NONE, failed: 'error' };
     });
   req.then(f => {
-    if (f.cues.length > 0 && finalCues(f)) cueCache.set(id, { at: Date.now(), file: Promise.resolve({ cues: f.cues, sync: f.sync }) });
+    if (f.cues.length > 0 && finalCues(f)) cueCache.set(id, { at: Date.now(), file: Promise.resolve({ cues: f.cues, sync: f.sync, proven: f.proven }) });
   });
   return req;
 }

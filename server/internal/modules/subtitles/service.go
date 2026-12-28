@@ -55,12 +55,20 @@ type Config struct {
 	LiveTiming bool
 	// AIDir keeps the AI translations for good (outside the swept cache; default /app/data/ai-subtitles)
 	AIDir string
+	// ClaudeToken is the owner's subscription token; set, the translation uses it instead of an API key
+	ClaudeToken string
+	ClaudeBin   string // the Claude Code program (default claude)
+	ClaudeDir   string // its home, holds nothing of worth (default /tmp/claude-code)
 	// NextEpisode is the episode after season/episode (nil = no AI prefetch of the next episode)
 	NextEpisode func(tvID, season, episode int) (int, int, bool)
 	// LineGate holds the timing's window reads while a stream starts (nil = no wait)
 	LineGate LineGate
 	// ReadRoom says how fast pre-timing may read beside the playing streams (nil = always, no limit)
 	ReadRoom ReadRoom
+	// Lines: Turkish subtitles are placed on the file's own line times where those can prove it
+	// (lines.go); Translator turns its English lines into Turkish for that (nil = by their pattern only)
+	Lines      bool
+	Translator Translator
 }
 
 // Service lists subtitles from the torrent itself and online providers and serves them as WebVTT.
@@ -117,7 +125,7 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 		http:      client,
 		wait:      listWait,
 		os:        newOpenSubtitles(cfg.OpenSubtitlesURL, api),
-		sdl:       newSubDL(cfg.SubDLAPIURL, cfg.SubDLDownloadURL, api),
+		sdl:       newSubDL(cfg.SubDLAPIURL, cfg.SubDLDownloadURL, newSubDLClient()),
 		ss:        newSubSource(cfg.SubSourceAPIURL, api),
 		ta:        newTurkceAltyazi(cfg.TurkceAltyaziURL, cfg.FlareSolverrURL, files),
 		sf:        newSubf2m(cfg.Subf2mURL, files),
@@ -136,6 +144,15 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 	})
 	s.sync = newSyncer(s)
 	s.ai = newAITranslator(db, cfg.AIDir)
+	if cfg.ClaudeToken != "" {
+		if cfg.ClaudeBin == "" {
+			cfg.ClaudeBin = "claude"
+		}
+		if cfg.ClaudeDir == "" {
+			cfg.ClaudeDir = "/tmp/claude-code"
+		}
+		s.ai.call = newClaudeCode(cfg.ClaudeBin, cfg.ClaudeToken, cfg.ClaudeDir).call
+	}
 	return s
 }
 
@@ -213,6 +230,7 @@ func (s *Service) UpdateSettings(in SettingsInput) (SettingsView, error) {
 // aiView adds the AI translation's usage and account error to v.
 func (s *Service) aiView(v SettingsView) SettingsView {
 	v.AI.Usage = s.ai.usage()
+	v.AI.Subscription = s.cfg.ClaudeToken != ""
 	if e, at := s.ai.accountError(); e != nil {
 		v.AI.Error, v.AI.ErrorKind, v.AI.ErrorAt = e.Msg, e.Kind, at.UTC().Format(time.RFC3339)
 	}
@@ -241,7 +259,7 @@ func (s *Service) list(ctx context.Context, q Query, wait time.Duration, targets
 	if targets == nil {
 		targets = s.aiTargets(st, q)
 	}
-	if len(targets) > 0 && st.AITranslateEnabled && st.AnthropicAPIKey != "" {
+	if len(targets) > 0 && st.AITranslateEnabled && s.aiKey(st) != "" {
 		q.Langs = aiSearchLangs(q.Langs, targets)
 	} else {
 		targets = nil
@@ -360,17 +378,22 @@ func (s *Service) list(ctx context.Context, q Query, wait time.Duration, targets
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var all []candidate
+	failed := false
+	finish := func(whole bool) []Sub {
+		return s.addOffline(s.addAI(s.rank(all, q), q, targets), q, whole)
+	}
 	for range jobs {
 		select {
 		case r := <-results:
 			all = append(all, r.items...)
+			failed = failed || r.err != nil
 		case <-timer.C:
-			return s.addAI(s.rank(all, q), q, targets)
+			return finish(false)
 		case <-ctx.Done():
-			return s.addAI(s.rank(all, q), q, targets)
+			return finish(false)
 		}
 	}
-	return s.addAI(s.rank(all, q), q, targets)
+	return finish(!failed)
 }
 
 func (s *Service) rank(all []candidate, q Query) []Sub {
@@ -384,8 +407,10 @@ func (s *Service) rank(all []candidate, q Query) []Sub {
 		for i := range all {
 			if all[i].Synced {
 				made[all[i].ID] = true
+				all[i].AutoSync = s.sync.ownFitOf(all[i].ID, q.Hash, q.Index)
 			} else {
 				all[i].AutoSync = s.sync.fitOf(all[i].ID, q.Hash, q.Index)
+				all[i].Pattern = s.sync.patternOf(all[i].ID, q.Hash, q.Index)
 				all[i].Holes = s.sync.holesOf(all[i].ID, q.Hash, q.Index)
 			}
 		}
@@ -513,10 +538,20 @@ func (s *Service) fileFor(ctx context.Context, id string, t float64, holes bool)
 		if err != nil || !holes {
 			return a, err
 		}
+		if a.stale {
+			return a, nil
+		}
+		if a.lines {
+			return s.withFill(ctx, a, s.sync.fillOf(inner, hash, index), t), nil
+		}
 		return s.withHoles(ctx, inner, hash, index, a, t), nil
 	}
 	vtt, partial, err := s.fileAt(ctx, id, t)
-	return FileAnswer{VTT: vtt, Partial: partial}, err
+	a := FileAnswer{VTT: vtt, Partial: partial}
+	if err != nil || !holes {
+		return a, err
+	}
+	return s.withOwn(ctx, id, a, t), nil
 }
 
 // PreTime starts the timing of a subtitle listed for a file that does not play yet (the next
@@ -529,6 +564,7 @@ func (s *Service) PreTime(ctx context.Context, id string) (string, error) {
 	if _, _, _, err := decodeID(id); err != nil {
 		return "", err
 	}
+	s.sync.pretimeOwn(ctx, id)
 	return syncStateOriginal, nil
 }
 
@@ -730,7 +766,7 @@ func (s *Service) download(ctx context.Context, source, lang, ref string) ([]byt
 	case SourceOpenSubtitles:
 		raw, name, err = s.os.fetch(ctx, ref, st)
 	case SourceSubDL:
-		raw, name, err = s.sdl.fetch(ctx, ref, lang)
+		raw, name, err = s.sdl.fetch(ctx, ref, lang, st)
 	case SourceSubSource:
 		raw, name, err = s.ss.fetch(ctx, ref, lang, st)
 	case SourceTurkceAltyazi:

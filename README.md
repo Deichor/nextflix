@@ -33,7 +33,7 @@ Nextflix finds the best available version for you, starts it within seconds and 
 Subtitles are found automatically from several sources and lined up with the video, so they don't run early or
 late. Choose the audio track and subtitle language right in the player, and change the subtitle size and style in
 Settings. If no subtitle exists in your language, Nextflix can translate one with Claude AI (optional, uses your own
-API key).
+API key or Claude subscription).
 
 <p><img src="docs/screenshots/web-player-panel.jpg" alt="Audio and subtitle menu in the player" width="780"></p>
 
@@ -150,6 +150,7 @@ rewritten.
 | `tvapp` | Serves the built webOS app (`tv/webos/`) | internal |
 | `mdns` | Announces `nextflix.local` on the LAN | 5353/udp |
 | `redis` | Backs the notification feed | internal |
+| `translate` | Translates subtitle lines offline (Mozilla's Firefox models) | internal |
 | `jackett` | Torrent indexer aggregator | 127.0.0.1:9117 |
 | `flaresolverr` | Solves Cloudflare challenges for Jackett | internal |
 | `torrserver` | Streams torrents over HTTP while they download | 127.0.0.1:8090, 41413 (peers) |

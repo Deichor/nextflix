@@ -6,7 +6,8 @@ in its own module on both sides; shared infrastructure lives in `platform/` (ser
 ```
 server/                     Go 1.27, gin, gorm + SQLite, go-redis v9   (module name: nextflix)
   cmd/nextflix/main.go      wiring only
-  internal/platform/        config, database, httpserver, cache, daylog, tmdb, upstream, torbox
+  internal/platform/        config, database, httpserver, cache, daylog, tmdb, upstream, torbox,
+                            localtranslate
   internal/modules/         profiles, progress, ratings, recommendations, top10, catalog, providers,
                             notifications, streaming, subtitles, segments, images, playbacklog
 web/                        Next.js 16 (App Router), React 19, TypeScript
@@ -15,7 +16,8 @@ web/                        Next.js 16 (App Router), React 19, TypeScript
   src/shared/               lib (api, profile, image), i18n, navigation, hooks, ui, types
 tv/webos/                   LG webOS app (Vite + React + TypeScript), see tv/webos/README.md
 tv/android/                 Android TV / Google TV app (Kotlin, Compose for TV, Media3), see tv/android/README.md
-deploy/                     docker-compose.yml, server.Dockerfile, web.Dockerfile, config/*.env.example
+deploy/                     docker-compose.yml, server.Dockerfile, web.Dockerfile, config/*.env.example,
+                            translate/ (offline subtitle translation service)
 scripts/                    check-backend.sh, check-frontend.sh, tidy-backend.sh, playback-log.sh, migrate-from-homeflix.sh,
                             subtitle-truth/ (subtitle timing measured against the speech, see its README)
 docs/                       this folder
@@ -27,7 +29,7 @@ docs/                       this folder
 
 | Package | Responsibility |
 |---|---|
-| `config` | Reads env: `PORT` (8252), `DATABASE_URL`, `REDIS_URL` (empty: no cache, no notifications), `TMDB_API_KEY`, `TORRSERVER_URL`, `JACKETT_URL`, `JACKETT_API_KEY`, `ALLOWED_ORIGINS`, `ALLOWED_HOSTS`, `TV_APP_KEY` |
+| `config` | Reads env: `PORT` (8252), `DATABASE_URL`, `REDIS_URL` (empty: no cache, no notifications), `TMDB_API_KEY`, `TORRSERVER_URL`, `JACKETT_URL`, `JACKETT_API_KEY`, `TRANSLATE_URL` (empty: no offline translation), `ALLOWED_ORIGINS`, `ALLOWED_HOSTS`, `TV_APP_KEY` |
 | `database` | SQLite open with pragmas and pool settings, `Migrate(db, models...)` |
 | `httpserver` | gin engine, logging/recovery, Host check against DNS rebinding (LAN names and IPs, hosts of `ALLOWED_ORIGINS` and `ALLOWED_HOSTS`; for Host `server`, i.e. the web container, the browser's Host from `X-Forwarded-Host`, none for SSR fetches), `Sec-Fetch-Site: cross-site` block (except LAN CORS origins, `Origin: null` with `?app_key=<TV_APP_KEY>` (the packaged webOS app), GET/HEAD without Origin from a webOS user agent (its images and video) and page navigations outside `/api/`), 1 MB body cap, timeout middleware (skips `/api/torrent-stream/`), CORS with LAN origin check (`Origin: null` only with the app key), gzip for JSON answers under `/api/` (`gzip.go`, registered last so CORS preflights are untouched; skips HEAD, `Range`, `/api/torrent-stream/` and anything that is not `application/json`, decided when the handler starts writing; pooled `compress/gzip` writers at `BestSpeed`), `Lang(c)` from `X-Lang` then `?x_lang=`, `ProfileID(c)` from `X-User-ID` then `?profile_id=` (header-less GETs skip the CORS preflight), `GET /api/health`, `http.Server` with graceful shutdown |
 | `cache` | go-redis v8 wrapper; a nil `*Cache` is valid and behaves as "no cache" |
@@ -35,6 +37,10 @@ docs/                       this folder
 | `tmdb` | TMDB HTTP client (v4 token as Bearer, on `upstream`), types, 24 h in-memory cache shared by catalog, providers and notifications; expired entries are kept 7 days and served when TMDB fails (see [DPI resilience](#dpi-resilience)) |
 | `upstream` | Resilient HTTP client for TMDB API, image CDN, the TMDB export files (search typo index) and subtitle providers: short timeouts, retries on a new connection, hedging (GETs), per-request budget, `Post` for repeatable POSTs (see [DPI resilience](#dpi-resilience)) |
 | `torbox` | TorBox debrid API client (`checkcached` in batches of 100, `createtorrent`, `mylist`, `requestdl`, `user/me`), Bearer key plus a `Nextflix/1.0` User-Agent (Cloudflare refuses default ones), HTTP/1.1 with short dial / TLS / header timeouts; the key never reaches an error message (see [Debrid](#debrid-torbox)) |
+| `mkvindex` | The subtitle tracks of a Matroska file and when each of their lines starts and ends, from its headers and index: a few MB in a handful of range reads |
+| `lineclock` | `Build` judges those tracks against each other and gives the time base of the ones that agree; `Fit` proves the lines of a subtitle on a base by the pattern of their starts |
+| `linewords` | `Place` proves the lines of a subtitle on the lines of a file by the rare words they share |
+| `localtranslate` | Client of the `translate` service: `Translate(ctx, from, to, lines)` gives one line back per line; `ErrUnavailable` when the service is off, busy, failing or has no model for the languages (see [Offline translation](#offline-translation-deploytranslate)) |
 
 ### Modules (`server/internal/modules/…`)
 
@@ -1395,7 +1401,8 @@ that change at splits), simplified:
   for the file (torrent files, embedded tracks, OpenSubtitles hash matches) keep their ids and are never timed.
 - Reference (`sync_media.go`), read once per file and kept on disk (`/app/data/subtitles/syncref`): a subtitle shipped
   in the torrent (or an embedded track / hash match already on disk) gives the whole timeline for free. Otherwise
-  60 s windows, about one per 7 minutes from the opening to before the credits (4-10), are read with ffmpeg `-ss`
+  60 s windows, about one per 7 minutes from the opening to before the credits (4-10; other places for a file with an
+  [unconfirmed base](#proven-line-times-modulessubtitleslinesgo)), are read with ffmpeg `-ss`
   (only those stretches, through TorrServer or the TorBox proxy): the cues of the file's own subtitle track (any
   language, English first; `-copyts`, since after `-ss` subtitle times count from the keyframe before it): a text
   track, else a PGS picture track that is not forced and holds 2 lines a minute by its Matroska `NUMBER_OF_FRAMES`
@@ -1714,7 +1721,8 @@ that change at splits), simplified:
   file's bitrate it waits, and after 3 minutes of waiting the job gives up without marking the timing failed (the
   episode's first request times it). A fit made before any of the file's
   audio was heard is marked pre-timed (`pre`): when the episode opens it is answered `pending` (the subtitle as it
-  is) until the first re-fit with played audio keeps or replaces it (one before any of it was heard keeps it
+  is; not when it is made of the shifts of its lines, which know the whole file: S05E08's pre-timed fit to the speech was
+  2.5 s early in the teaser, its lines were not) until the first re-fit with played audio keeps or replaces it (one before any of it was heard keeps it
   pending; it showed S03E16's, 3 s off in the teaser, from 3 s), a few seconds into the episode, or the played
   windows back it while the re-fits still find no fit (`backsPre`: on them its offsets match more lines than the
   fit moved as a whole by 0.4 s or more within ±15 s, by 3 lines, and beat chance by the gain bar; measured on the
@@ -2066,6 +2074,186 @@ peers; buffered ahead 22 s of media after 10 s, 51 s after 20 s, 140 s after 30 
 1.9 GB range (≈ 18 min) after 90 s, then at the reader's pace. With a second torrent read at full speed next to it
 the playing one still got 20-24 MB/s (19 s ahead after 11 s, 72 s after 21 s), because that swarm was strong; with a
 weak playing swarm (3-5 active peers) the other torrents take the line, hence the playback priority.
+
+### Proven line times (`modules/subtitles/lines*.go`)
+
+The timing above estimates offsets from the speech. Most films carry something better: their own subtitle tracks, whose
+line times stand in the file's index. A Turkish provider subtitle is placed on them line by line, and only with a proof
+does it get the state `proven`, which is final and wins over every other result. Everything else goes on as above; the
+answers stay partial while the job runs, so the players take the new cues by themselves. `Config.Lines` turns it on.
+
+- The file (`lines.go`), one job per file (`lines|<file>`), started by the first request of a Turkish subtitle or by its
+  pre-timing: `mkvindex` reads the index (1-2 MB; the size comes from a one-byte range request) through the same URL and
+  behind the same gates as the window reads, 20 s after the request. `lineclock.Build` judges the tracks, the Turkish ones
+  left out. *Confirmed*: usable. *Unchecked* (too few tracks to confirm the base and none against it): usable once
+  the speech read or played so far confirms 90 % of its lines (`lines_heard.go`, below). *Never*: the tracks contradict each other, no Matroska, no lines in the index. The times
+  are moved by the file's `start_time`, the players' zero. Picture tracks list a second, empty picture when a line goes
+  away: `mkvindex` takes it for the line's end, not for a line. Kept in `subtitles/synclines` with a version; a read that
+  failed is not kept and is tried again after 10 minutes.
+- The pattern (`lines_place.go`): `lineclock.Fit` of the subtitle's line starts on the base. It speaks from a share of 20 %
+  on, and when it proves 80 % and places 97 % of the lines nothing else is asked. Languages split lines in different ways,
+  and a translation has the lines of the track it was made from, so the other tracks *on the base's time* are tried too
+  and the one that finds most counts. Such a track never objects to the base, agrees with it in 3 stretches of 12 lines
+  or more over 60 % of the film, and is nowhere more than 0.2 s from it (the middle of 5 stretches in a row): some
+  files hold two sets of tracks that drift apart by 0.3 s.
+- The file's own English track, when the base is in another language, often shares no pattern with it though both are on
+  the file's clock: it was timed by hand apart from it, with every start a few tenths away. `besideTracks` (`lines.go`) holds it
+  against the base with the rule that holds a base against the speech (below), the base's line starts as the speech, in
+  stretches of 120 s: at most 0.35 s away and 90 % of its lines confirmed. Of 1,501 English tracks that do not agree with
+  their base 1,242 pass; none did once moved by 1 s or more, as a whole or from some line on (23,598 tries), at another
+  speed or from another film. The weak spot is a track moved for five minutes only and back: 9 of 1,242 pass.
+- The words (`lines_words.go`): English texts for the file's lines, on two sheets, of which the fuller one is used: the lines of
+  its own English track (the base, one that agrees with it, one its pattern puts on it, or one beside it as above) and
+  those of the base, whatever its language, when they differ. They come from the English track when its text is on disk, files
+  of the torrent, provider subtitles (up to 4 that fit out of 10 different ones looked at, 16 files at most, OpenSubtitles only from disk; without
+  English in the list the providers are searched for it), last the extraction of the track where that is cheap. Each source goes through
+  `lineclock.Fit` onto both, counts from a share of 20 % on, with the lines between proven ones (carried as in the placing), and
+  fills what the ones before left open. Of 40,240 English subtitles of other films none reached 1 %; those of the right title from 20 % on
+  had every proven line within 0.6 s, under it some were 5 s off. The
+  offline translator makes them Turkish (kept per file and text) and `linewords.Place` compares. Without a service or
+  an English text the pattern stands alone.
+- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s (1 s when the pattern or the words are another track's than the base) the line is no
+  anchor, and over 5 % of those refuse the subtitle. A line between two anchors at most 120 s and 0.3 s of shift apart gets their
+  shift, one before the first or after the last at most 60 s away. In a stretch in
+  doubt (two languages name the same other offset) nothing is an anchor: its lines count when the lines on both sides
+  carry them, not when a cut may lie inside. Lines past the end are not shown. `proven` takes 80 % of the lines (subtitles of other titles reached 11 %), spanning 60 % of the film's dialogue. The lines
+  without a proof then get a place too (next point); they never help to reach the 80 %.
+- The other lines (`lines_open.go`) of a proven subtitle are shown as well, at the shift of the proven lines around them: *near*, between two
+  shifts at most 1 s apart, half way; *chosen*, around a cut, on the shift before or the one after, with one break in
+  order. The break weighs, for just these two shifts, the starts of the base, of the English and the other tracks, the words and where the
+  line alike starts, the speech heard so far, and the pauses. What each says counts by how often it says so of this
+  subtitle's proven lines in place and 1.3 to 3.7 s away. *Likely*: the choice has less than 95 %, the lines fit neither shift well (a scene
+  between two cuts can have its own: from 3 lines on it gets it when the evidence is clear), they lie before the first or after the
+  last proven line, or their words are in a line elsewhere. A translator's credits go with their neighbours and decide nothing.
+  The result counts each kind and names the likely lines, which make the header `part`.
+  Measured on subtitles whose true times are known, cut anew in four places, only the lines without a proof: over 1 s off
+  were none of the near, 0.02 to 0.13 % of the chosen and 2.0 to 2.4 % of the likely lines. With a scene of its own shift at every cut, 9 % of
+  the chosen and 26 to 41 % of the likely ones.
+- Times of its own (`lines_exact.go`): a subtitle timed by hand has an error on every line, which the shift of its neighbours
+  keeps. Where the words tell which line of the file a line says, it starts with that one; a line without known words
+  takes the only free line within 0.7 s. The order stays, the second half of a split line and lines the pattern proves
+  too. A line over 1 s from the one it says, which cannot move there and is on no other, is only likely. A subtitle of
+  which most lines start with the ones they say, or with a line of the track whose pattern it has, was made on the file's
+  times and is left alone.
+- Clear but not proven (`lines_shift.go`): with 30 % or more of its lines proven by the pattern, over 60 % of the
+  dialogue, and no doubt about the base, the shifts of those lines time the subtitle in place of the fit to the speech
+  (`decide`). The speech knows a break only as well as the windows around it, the pattern has the lines of the whole
+  file; where neither line next to a break is proven it breaks where most lines start with one of the track, at the
+  longest pause of those places. The state is `synced` (`live` while it plays), the header `no`. On damaged tracks 1.3 % of all lines
+  or fewer end up over 1 s off from that bar on. When the words then speak against the pattern the speech times it again.
+- A subtitle whose words are not the file's while the texts cover 80 % of it (another episode) is `replaced` by the first of
+  3 others that is proven.
+- What a proven result means elsewhere: `store` lets no other timing overwrite it, `fitOf` gives `fitProven`, the ranking puts it
+  right after subtitles made for the file, the one with the larger share proven by the pattern first (hand-timed ones have
+  a small one), and another file of the same cut gets its offsets as an ordinary provisional
+  fit.
+- What the players are told: `X-Subtitle-Proven` is `yes`, `part`, `checking` or `no` ([API.md](API.md#subtitles-modulessubtitles)). An answer the
+  timing by the speech can still improve is never a final `no`: complete it says `checking`.
+- In the players: they switch to proven lines without cutting the line on screen (`cueSwitch.ts`, `CueSwitch.kt`), show
+  a line they already showed again only if its proven time comes 3 s or more after it left the screen, and mark a `no`
+  subtitle "Not verified" on its row in the subtitle menu.
+
+**An unconfirmed base** (`lines_heard.go`), the only track or one with too few others, may belong to another cut: moved as a
+whole, or from some scene on. The speech decides, per stretch of 60 s with 4 lines or more, 6 stretches at least:
+
+- A stretch counts for every shift from -8 to +8 s how many of its lines start with the speech. The shift of all together
+  must be -0.35 to +0.6 s (speech after the line). Then, wherever a cut could be, the stretches behind it must together
+  be for that shift and against every other by 0.5 (the lines in place at the shift less those at the best other one, over the
+  square root of the lines). The ends are taken back until that holds, no stretch in between may speak against it, and
+  all together need 0.8.
+- The base is confirmed from the middle of the first stretch left to the middle of the last (a stretch whose outer half does not
+  say the same by itself: from its inner end). Under 90 % of the lines it is not used and waits for more speech.
+- Lines outside that part are placed like all others: without them the first and last minutes had no subtitles. The answer says
+  so (`provenOn`): `checking` while more speech can come, then `part`; `yes` only when every line of the base is inside. This is
+  told when the file is served, from what is confirmed by then, and no result depends on it: no line moves when the part widens.
+- The reads: with a base to check, the timing reference is read at 8-10 stretches from the first line to the last, moved up to 75 s to
+  where more is said, instead of evenly over the file. Only the speech is read there, the lines come from the index. Two
+  more go where they help most when that is not enough, as far as the 800 MB per file reach (`linesheard|<file>`). Only stretches
+  with speech and at least 4 lines count as one of the at most 12; the bytes always count, also those of failed reads. No place is read
+  twice, also when it came back short or silent, and 36 reads per file are the end. A place that cannot be read is left out and the
+  others go on; three in a row end the round. Failed places are asked again 10 minutes later, those before the first success at once
+  after it. A read has 75 s, twice that when it started slowly and would get its bytes by then at its present pace. A file of which 8
+  stretches do not fit them, but 6 or 7 do, gets those for this check only, while the playing streams leave room for it
+  (`RoomToRead`); fewer are not read.
+- Measured on 60 files heard nearly as a whole, with their own lines: no base moved by 1 s or more, as a whole, from any
+  point on, by acts or by speed, had a line that is off in its confirmed part (7,740 tries each with 6, 8, 10 and 12 stretches). With cuts put
+  into the first and last 5 minutes on purpose 2-3 of 10,800 tries kept two lines at the very edge. A part in the middle that is moved and comes back
+  between two stretches is not seen (6-17 % of such tries with the reads above). Of the right bases 28 of 60 are confirmed with 10-12
+  stretches, 18-20 with 6-8.
+- A community subtitle that keeps one shift to the base through the whole film says nothing about cuts: all 26 found for
+  those files, and 41 of 45 on 33 others, have the line times of the track to the millisecond, so they were made from it. Taking them as a second witness for
+  a lower bar let 222 of 7,740 wrong bases pass when the track itself was the wrong one.
+- What stays open: a file without subtitle lines in its index (Matroska without cues for the track, for example The Walking Dead
+  S01E02 x265) is *never*. Its base could come from the cues the tap reads from the playing stream (`sync_owncues.go`):
+  they would have to be kept per file with the stretches they cover, `lineclock` and the check above be run on what is covered, everything ahead
+  of the player left in doubt, and the results made again as it grows; a whole base is there after one full viewing.
+
+**The file's own Turkish** (`lines_own.go`), a track in it or a subtitle file of the torrent, is made for the file by name
+only, so its line starts are held against the base too (tracks from the index, files from their text; for a torrent file
+the video must be clear from the names and sizes). It *fits* when `OwnFit` puts 90 % of its lines in place and no run of
+12 others lies away from the base: `yes`, shown as it is. Else the pattern alone may place it under the bars above:
+`yes`, shown *moved*, its gaps filled (on a base confirmed in part it is held against all of it). Else it is *refused*: `no`, shown as it is, no reference for other timings, and the
+provider subtitles are proven until one is, which the list then puts before it. Without a usable base it stays as it was,
+`no`. Under 100 lines, or only foreign parts, are not judged.
+
+**No empty stretches** (`lines_fill.go`). When a provider subtitle is proven, or an own one moved, the lines it lacks are
+looked for once and kept (`fill|<result>` in `synclines`, every line with its origin). A gap is a line of the base with an
+English text that no Turkish line covers. Without an English text nothing is filled.
+
+- Turkish subtitles join, split and shorten lines, so a line is no gap when: a Turkish line is still shown at its start or
+  comes within 1 s; the neighbour is much longer than its own English line, or has none; the lines around it have half the
+  words of its offline translation. A single line needs that translation, and lines missing in a row need 3 different words
+  between them. Sounds, music, speakers' names and cries are none.
+- Filled in this order, each at its base time: `own` (its unplaced lines, between the placed ones around them, by their
+  words), `other` (proven other Turkish subtitles, only where all a line covers is missing), `ai` (Claude, the filling of
+  [holes](API.md#holes), nearest to the player first), `offline` (the offline translation, when Claude is off, has no valid key or gave up). A line whose words are said next to it is left out.
+- Lines that are only likely in place give way to `own` and `other` ones, all between two proven lines or none, and only when
+  no line of the file is missing there then (`instead`).
+- The answer is `proven` and partial while the search or Claude runs. `X-Subtitle-Holes` counts what was missing.
+
+**No Turkish subtitle anywhere** (`lines_offline.go`). An English one takes the way above, by the pattern alone, and its
+translation has its proven times (`yes`). Claude's `ai` item uses them as soon as the file has a base; its texts stay the
+same, so no line is paid twice. When the list has neither a Turkish subtitle nor an `ai` item, every provider answered
+and the file has a base, a job looks for an English subtitle (its own track when that is on disk, else 4 of the
+providers, OpenSubtitles only from disk, else its own track, read while it plays) and keeps it (`offline|<file>` in `synclines`); the next list then has an `ai` item with the
+author `Offline`: the offline translation of that subtitle, made when it is first asked for, from the player's position
+on, in parts of 150 lines.
+
+After a restart the job knows the file's last list and title: both are kept in `synclines` when they change, and read when
+first needed.
+
+The window reads of the timing by the speech wait for the pattern, at most 3 s beyond their usual delay, and stop between
+two windows once the lines are proven. They start at once when the file has no usable base, the base itself waits for
+speech, or the pattern alone did not prove the subtitle.
+
+Measured on the texts of 15 titles with an English and a Turkish track: of 8,824 English lines 64 were taken for gaps, nearly
+all songs the Turkish leaves out, a few lines said again. With stretches of 1-12 Turkish lines cut out, 94 % of the lines were
+found, 83 % without a translation.
+
+Measured on 458 titles with their own Turkish track hidden and damaged in 5 ways: 92 % of 2.5 million lines placed by the
+pattern, none more than 0.5 s off, and of 1,374 subtitles of other titles not one line proven.
+
+### Offline translation (`deploy/translate`)
+
+A small Node server without an account or internet access: `POST /translate` `{"from":"en","to":"tr","lines":[...]}`
+answers `{"lines":[...]}`, same count and order; `GET /health`. The engine is Bergamot in WebAssembly
+(`@browsermt/bergamot-translator` 0.4.9, MPL-2.0), the models are the ones Firefox uses
+([mozilla/translations](https://github.com/mozilla/translations), model files MPL-2.0).
+
+- `models.json` lists the model files (path, sha256; fetched and checked while the image builds) and the pairs the
+  service offers. A pair is a chain of one or two models, so Japanese to Turkish would be `["ja-en", "en-tr"]`. Every
+  model takes 200-430 MB in each worker, so raise `mem_limit` with the list.
+- One request at a time, 8 more wait, then 503. Two worker processes translate groups of 8 texts. The texts
+  of a group change each other's words a little, so the same line can come back different elsewhere; one text at a time
+  avoids that, but subtitles matched slightly worse. A worker that dies, or gives no answer in 30 s, is replaced and
+  its group tried once more. After 5 idle minutes the workers end.
+- Limits: 1 MiB body, 4,000 lines, 2,000 characters a line (413), 120 s a request including the wait (504).
+- A cue with several speakers ("- Yes. - No.", "-Yes. -No.") is translated one speaker at a time and joined with its own
+  dashes (`split` in `text.mjs`): given both, the model invents answers. A dash is a speaker's when it opens a line of
+  the cue, ends the cue, or, in a cue that opens with one, follows the end of a sentence. Hyphens, "9 - 5", "I thought -
+  never mind" and "-5" stay in their sentence.
+- `clean` repairs the output: dashes the source does not have are dropped ("Do not." gave "- Yapmayın."), music signs are
+  kept, and a text without a letter or digit comes back as it is. Markup is not understood: send plain text.
 
 ## Anime upscaling (web)
 

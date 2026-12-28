@@ -233,4 +233,26 @@ class SubsLogTest {
         reset.change(1.0, 1000)
         assertEquals(SubsLog.DelayChange(1.0, 0.0), reset.take(1000 + SubsLog.DELAY_SETTLE_MS))
     }
+
+    @Test
+    fun provenValueIsTheRawHeaderNothingWithoutOne() {
+        assertEquals("", SubsLog.provenValue(null))
+        assertEquals("", SubsLog.provenValue(" "))
+        assertEquals("yes", SubsLog.provenValue(" yes "))
+    }
+
+    @Test
+    fun subsEventsCarryProvenAndStayWithin16Fields() {
+        val a = SubsLog.Shown("a", cues(0.0, 100), partial = true, sync = "live", proven = "checking")
+        assertEquals(SubsLog.Change(true), SubsLog.change(a, a.copy(proven = "no")))
+        assertFalse(SubsLog.change(a, a.copy()).log)
+        val next = SubsLog.Shown("a", retimed(10, 30, -1.4), partial = false, sync = "proven", proven = "yes")
+        val f = SubsLog.subsFields(null, next, SubsLog.Why.Poll, 0.0, SubsLog.change(a, next, 1000, 161.0).moves)
+        assertEquals(16, f.size)
+        assertEquals("yes", f["proven"])
+        assertEquals(-1.4, f["mshift"] as Double, 1e-9)
+        assertFalse("shift" in f)
+        // Without the header the event is as before
+        assertFalse("proven" in SubsLog.subsFields(null, next.copy(proven = ""), SubsLog.Why.Poll, 0.0))
+    }
 }

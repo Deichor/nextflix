@@ -62,6 +62,7 @@ import com.nextflix.tv.core.ui.icons.Lucide
 import com.nextflix.tv.core.ui.theme.NfColors
 import com.nextflix.tv.core.ui.theme.NfType
 import com.nextflix.tv.feature.subtitles.Languages
+import com.nextflix.tv.feature.subtitles.SubtitleRules
 import com.nextflix.tv.feature.subtitles.SubtitleState
 import kotlinx.coroutines.delay
 
@@ -207,6 +208,7 @@ private fun RowScope.Tracks(
             val name = if (langOf(item.language).isNotEmpty()) Languages.name(language, code) else item.label.ifEmpty { item.language }
             PanelRow(
                 label = name + if (item.source == "ai") " · ${t.subAi}" else "",
+                note = if (activeLang == code && subs.proven == SubtitleRules.PROVEN_NO) " ${t.subNotVerified}" else null,
                 active = activeLang == code,
                 onClick = { onSubtitle(item.id) },
             )

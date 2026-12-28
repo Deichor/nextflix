@@ -26,6 +26,8 @@ export interface SubsShown {
   cues: Cue[];
   partial: boolean;
   sync: string;
+  /** X-Subtitle-Proven as logged (provenValue) */
+  proven?: string;
 }
 
 const MAX_TOKEN = 40;
@@ -63,6 +65,11 @@ export function idHash(id: string): string {
 export function syncValue(header: string | null, crossOrigin: boolean): string {
   if (header && header.trim()) return logToken(header.trim(), 16);
   return crossOrigin ? SYNC_HIDDEN : SYNC_NONE;
+}
+
+/** X-Subtitle-Proven as logged, undefined without one (an older server, a language without proof). */
+export function provenValue(header: string | null): string | undefined {
+  return header && header.trim() ? logToken(header.trim(), 16) : undefined;
 }
 
 /** Start of the first and the last cue (0.1 s) */
@@ -171,18 +178,19 @@ export interface SubsChange {
 
 /**
  * Whether an answer is worth a `subs` event, against the last logged one (`sinceMs` ago): another subtitle,
- * the first cues, partial or sync changed, cues replaced, or moved (timed again; at once near `at`, the file
+ * the first cues, partial, sync or proven changed, cues replaced, or moved (timed again; at once near `at`, the file
  * time shown, else at most every SUBS_MOVE_LOG_MS, the moves then add up since the last event). A live track
  * that only grew is not.
  */
 export function subsChange(prev: SubsShown | null, next: SubsShown, sinceMs = Infinity, at?: number): SubsChange {
   if (!prev || prev.id !== next.id) return { log: true };
-  if (prev.cues === next.cues) return { log: prev.partial !== next.partial || prev.sync !== next.sync };
+  const state = prev.partial !== next.partial || prev.sync !== next.sync || prev.proven !== next.proven;
+  if (prev.cues === next.cues) return { log: state };
   const s = cueShift(prev.cues, next.cues, at);
   const moves = s.moved > 0 ? s : undefined;
   // Most old cues gone: the server served another subtitle
   const replaced = prev.cues.length > 0 && s.matched < Math.min(prev.cues.length, next.cues.length) / 2;
-  if (prev.partial !== next.partial || prev.sync !== next.sync || replaced) return moves ? { log: true, moves } : { log: true };
+  if (state || replaced) return moves ? { log: true, moves } : { log: true };
   if (moves) return sinceMs >= SUBS_MOVE_LOG_MS || (moves.near || 0) > 0 ? { log: true, moves } : { log: false };
   return { log: prev.cues.length === 0 && next.cues.length > 0 };
 }
@@ -198,10 +206,12 @@ export function subsFields(item: Item | undefined, shown: SubsShown, why: SubsWh
     provider: it ? logToken(it.source, 16) : undefined,
     name: it ? logToken(it.release || it.label) : undefined,
     sync: shown.sync,
+    proven: shown.proven,
     why,
     ...cueSpan(shown.cues),
     subdelay: delay,
-    shift: moves?.shift,
+    // With `proven` there is no room for it (16 fields at most); mshift tells the move
+    shift: shown.proven ? undefined : moves?.shift,
     moved: moves?.moved,
     mfrom: moves?.mfrom,
     mto: moves?.mto,
