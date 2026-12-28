@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,9 @@ import (
 )
 
 const (
-	linesTextShare  = 0.5  // share of an English subtitle proven on the file's own English lines to count
+	// share of an English subtitle on the file's lines to count, whatever their language: none of 40,240 of other
+	// films had 0.01, and from here on every proven line was within 0.6 s
+	linesTextShare  = linesMinPattern
 	linesTextEnough = 0.8  // of the file's lines with a text: no more sources, and enough to refuse a subtitle
 	linesTextMax    = 4    // English provider subtitles used for one file...
 	linesTextTries  = 10   // ...out of this many different ones looked at...
@@ -129,67 +132,97 @@ func (y *syncer) findTexts(ctx context.Context, hash string, index int, film *li
 			return kept
 		}
 	}
-	onto := film.English
-	if len(onto) == 0 {
-		onto = film.Base
-	}
-	g := &textGather{onto: lineclock.Clean(onto), at: map[int]lineText{}}
+	g := newTextGather(film)
 	y.gatherTexts(ctx, hash, index, g)
-	t := lineTexts{Version: linesVersion, Lines: g.lines(), Cover: g.cover(), From: g.from}
+	s := g.best()
+	t := lineTexts{Version: linesVersion, Lines: s.lines(), Cover: s.cover(), From: s.from}
 	if ctx.Err() != nil && t.Cover < kept.Cover || kept.Version == linesVersion && kept.Cover >= t.Cover {
 		return kept
 	}
 	if len(t.Lines) > 0 {
 		y.writeLines("text|"+fk, t)
-		log.Printf("subtitles: lines of %s:%d: English text for %.0f %% of %d lines from %s", hash[:8], index, 100*t.Cover, len(g.onto),
+		log.Printf("subtitles: lines of %s:%d: English text for %.0f %% of %d lines from %s", hash[:8], index, 100*t.Cover, len(s.onto),
 			strings.Join(t.From, ", "))
 	}
 	return t
 }
 
-// textGather collects texts for the starts of the file's own English lines.
+// textGather collects texts for the lines of the file. English subtitles are timed like its own English track or like
+// the base: each kind fills its own sheet, and the fuller one is used.
 type textGather struct {
+	sheets []*textSheet
+}
+
+type textSheet struct {
 	onto []float64
 	at   map[int]lineText
 	from []string
 }
 
-func (g *textGather) cover() float64 {
-	if len(g.onto) == 0 {
-		return 0
+func newTextGather(film *lineFilm) *textGather {
+	g := &textGather{}
+	for _, onto := range [][]float64{film.English, film.Base} {
+		if onto = lineclock.Clean(onto); len(onto) > 0 && (len(g.sheets) == 0 || shareOn(onto, g.sheets[0].onto, otherSame) < otherCopy) {
+			g.sheets = append(g.sheets, &textSheet{onto: onto, at: map[int]lineText{}})
+		}
 	}
-	return float64(len(g.at)) / float64(len(g.onto))
+	return g
 }
 
-func (g *textGather) enough() bool { return g.cover() >= linesTextEnough }
+func (s *textSheet) cover() float64 { return float64(len(s.at)) / float64(len(s.onto)) }
 
-func (g *textGather) lines() []lineText {
-	out := make([]lineText, 0, len(g.at))
-	for _, l := range g.at {
+// best is the fuller sheet.
+func (g *textGather) best() *textSheet {
+	if len(g.sheets) == 0 {
+		return &textSheet{onto: []float64{0}}
+	}
+	return slices.MaxFunc(g.sheets, func(a, b *textSheet) int { return cmp.Compare(a.cover(), b.cover()) })
+}
+
+func (g *textGather) enough() bool { return g.best().cover() >= linesTextEnough }
+
+func (s *textSheet) lines() []lineText {
+	out := make([]lineText, 0, len(s.at))
+	for _, l := range s.at {
 		out = append(out, l)
 	}
 	slices.SortFunc(out, func(a, b lineText) int { return int(math.Copysign(1, a.Start-b.Start)) })
 	return out
 }
 
-// add puts the proven lines of an English subtitle where no source before had one; false: it had none.
+// add puts the proven lines of an English subtitle, and those between them, where no source before had one; false: it
+// had none.
 func (g *textGather) add(name string, vtt []byte) bool {
 	cues := aiCues(vtt)
+	slices.SortStableFunc(cues, func(a, b liveCue) int { return cmp.Compare(a.start, b.start) })
 	starts := make([]float64, len(cues))
 	for i, c := range cues {
 		starts[i] = c.start
 	}
-	f := lineclock.Fit(starts, g.onto)
-	if f.Share < linesTextShare {
+	var s *textSheet
+	var f lineclock.Fitted
+	for _, t := range g.sheets {
+		if x := lineclock.Fit(starts, t.onto); x.Share >= linesTextShare && x.Share > f.Share {
+			s, f = t, x
+		}
+	}
+	if s == nil {
 		return false
 	}
-	mine := map[int]lineText{}
+	at, state := make([]float64, len(cues)), make([]byte, len(cues))
 	for i, m := range f.Lines {
-		if !m.Proven || len(cues[i].text) > linesTextLong {
+		if m.Proven {
+			at[i], state[i] = m.At, lineAnchor
+		}
+	}
+	carryLines(starts, at, state, f.Rate)
+	mine := map[int]lineText{}
+	for i := range cues {
+		if state[i] == lineOpen || len(cues[i].text) > linesTextLong {
 			continue
 		}
-		k := nearestAt(g.onto, m.At)
-		if _, taken := g.at[k]; taken || math.Abs(g.onto[k]-m.At) > linesAgree {
+		k := nearestAt(s.onto, at[i])
+		if _, taken := s.at[k]; taken || math.Abs(s.onto[k]-at[i]) > linesAgree {
 			continue
 		}
 		text := plainText(cues[i].text)
@@ -197,16 +230,16 @@ func (g *textGather) add(name string, vtt []byte) bool {
 		if ok {
 			l.Text += "\n" + text
 		} else {
-			l = lineText{Start: g.onto[k], Text: text}
+			l = lineText{Start: s.onto[k], Text: text}
 		}
 		l.End = max(l.End, l.Start+math.Max(cues[i].end-cues[i].start, 0.5)*f.Rate)
 		mine[k] = l
 	}
 	for k, l := range mine {
-		g.at[k] = l
+		s.at[k] = l
 	}
 	if len(mine) > 0 {
-		g.from = append(g.from, name)
+		s.from = append(s.from, name)
 	}
 	return len(mine) > 0
 }

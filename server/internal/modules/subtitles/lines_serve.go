@@ -244,13 +244,19 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 		return linesTry{final: true}, nil
 	}
 
-	p, w := y.placeSub(ctx, hash, index, film, base, true, func() { y.askWords(key, true) })
+	p, w := y.placeSub(ctx, hash, index, film, base, true, func(p linePlacing) {
+		y.askWords(key, true)
+		y.useShifts(ctx, key, inner, hash, index, base, clearShifts(p, film))
+	})
 	defer y.askWords(key, false)
 	if p.proven {
 		y.storeLines(key, inner, hash, index, base, syncMeta{State: syncStateProven}, p, start)
 		return linesTry{final: true}, nil
 	}
 	logLines(inner, hash, index, "not proven: "+p.why, p, start)
+	if p.other || p.conflicts > 0 && len(p.cues) == 0 {
+		y.useShifts(ctx, key, inner, hash, index, base, nil) // the words speak against the pattern
+	}
 	if !p.other {
 		return linesTry{final: w.whole, speech: -1}, ctx.Err()
 	}
@@ -276,7 +282,7 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 
 // placeSub places a subtitle by its pattern and, when that leaves lines of a Turkish one open (open is called), by
 // the words too.
-func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lineFilm, sub []byte, turkish bool, open func()) (linePlacing, fileWords) {
+func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lineFilm, sub []byte, turkish bool, open func(linePlacing)) (linePlacing, fileWords) {
 	cues := vttCues(sub)
 	place := func(words []linewords.Line, whole bool) linePlacing {
 		y.lines.sem <- struct{}{}
@@ -288,7 +294,7 @@ func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lin
 		return p, fileWords{}
 	}
 	if open != nil {
-		open()
+		open(p)
 	}
 	w := y.fileWords(ctx, hash, index, film)
 	if len(w.lines) == 0 {

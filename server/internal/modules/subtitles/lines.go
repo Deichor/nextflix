@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,7 @@ import (
 // timing by the speech (sync.go), which goes on for all others and until the proof is there.
 
 const (
-	linesVersion = 3 // of what is kept on disk and of the results; an older one is made again
+	linesVersion = 4 // of what is kept on disk and of the results; an older one is made again
 	linesKind    = "synclines"
 	linesLang    = "tr"
 
@@ -116,6 +117,7 @@ type linesKeeper struct {
 	own    map[string]*ownLines // result key -> judgement of an own subtitle (nil: none on disk)
 	videos map[string][2]int    // torrent subtitle -> its video and whether it is a forced one
 	fills  map[string]*lineFill // result key -> what fills it (nil: none on disk)
+	shifts map[string]*syncFit  // result key -> the shifts of its lines when too few are proven (nil: not clear)
 	words  map[string]bool      // result keys the pattern alone did not prove: the words are being asked
 	sem    chan struct{}        // placings at a time (CPU)
 	poll   time.Duration        // how often a job looks whether the speech was read
@@ -125,7 +127,7 @@ type linesKeeper struct {
 func newLinesKeeper() *linesKeeper {
 	return &linesKeeper{films: map[string]*lineFilm{}, failed: map[string]time.Time{}, heard: map[string]heardTry{}, asked: map[string][]float64{}, lost: map[string]int64{},
 		tried: map[string]linesTry{}, own: map[string]*ownLines{}, videos: map[string][2]int{}, fills: map[string]*lineFill{},
-		words: map[string]bool{}, sem: make(chan struct{}, 1), poll: time.Second}
+		shifts: map[string]*syncFit{}, words: map[string]bool{}, sem: make(chan struct{}, 1), poll: time.Second}
 }
 
 func (y *syncer) writeLines(key string, v any) {
@@ -357,7 +359,9 @@ func filmOf(x mkvindex.Index, probe mediaProbe) (*lineFilm, string) {
 		}
 	}
 	number := 0
-	f.English, number = englishOf(tracks, s, f.base())
+	beside := besideTracks(tracks, s, f.Base)
+	f.English, number = englishOf(tracks, s, f.base(), beside)
+	f.Others = append(f.Others, otherTimings(beside, append([][]float64{lineclock.Clean(f.Base)}, f.Others...))...)
 	for _, t := range x.Tracks {
 		if number > 0 && t.Number == number {
 			f.Stream = t.Stream
@@ -369,17 +373,23 @@ func filmOf(x mkvindex.Index, probe mediaProbe) (*lineFilm, string) {
 // otherTimes are the line starts of the tracks that are on the base's time but split its lines another way. Many
 // languages share one timing: it is kept once.
 func otherTimes(tracks []lineclock.Track, s lineclock.Skeleton) [][]float64 {
-	known := [][]float64{}
+	var known [][]float64
+	var on []lineclock.Track
 	for _, t := range tracks {
 		if t.Number == s.Base {
 			known = append(known, lineclock.Clean(t.Starts))
+		} else if slices.Contains(s.OnTime, t.Number) {
+			on = append(on, t)
 		}
 	}
+	return otherTimings(on, known)
+}
+
+// otherTimings are the line starts of the tracks without those of known, each timing once.
+func otherTimings(tracks []lineclock.Track, known [][]float64) [][]float64 {
+	known = slices.Clone(known)
 	base := len(known)
 	for _, t := range tracks {
-		if t.Number == s.Base || !slices.Contains(s.OnTime, t.Number) {
-			continue
-		}
 		starts := lineclock.Clean(t.Starts)
 		for i, v := range starts {
 			starts[i] = math.Round(v*1000) / 1000
@@ -406,8 +416,8 @@ func shareOn(a, b []float64, d float64) float64 {
 }
 
 // englishOf gives the lines of the file's own English track: the base, else the longest one that agrees
-// with it, else the longest one its pattern puts on the base, there; and the track's number.
-func englishOf(tracks []lineclock.Track, s lineclock.Skeleton, base lineBase) ([]float64, int) {
+// with it, else the longest one its pattern puts on the base, there, else the longest beside it; and the track's number.
+func englishOf(tracks []lineclock.Track, s lineclock.Skeleton, base lineBase, beside []lineclock.Track) ([]float64, int) {
 	var agree, fits []float64
 	agreed, fitted := 0, 0
 	for _, t := range tracks {
@@ -435,7 +445,63 @@ func englishOf(tracks []lineclock.Track, s lineclock.Skeleton, base lineBase) ([
 	if agree != nil {
 		return agree, agreed
 	}
+	if fits == nil && len(beside) > 0 {
+		t := slices.MaxFunc(beside, func(a, b lineclock.Track) int { return cmp.Compare(len(a.Starts), len(b.Starts)) })
+		return t.Starts, t.Number
+	}
 	return fits, fitted
+}
+
+// A track timed by hand apart from the base shares no pattern with it, though it is on the file's clock: its lines
+// start with the base's a few tenths away. The rule that holds a base against the speech tells, with the starts of
+// the base as the speech. Measured on 1,501 English tracks that did not agree: 1,242 pass; of those none once moved
+// by 1 s or more, as a whole or from some line on (23,598 tries), at another speed, or from another film (3,708).
+// One moved by 2 s for five minutes only passed 9 times: a line of the text is then up to 2 s off there.
+const besideStretch = 120.0
+
+// besideTracks are the English tracks of the file that are on the base's clock without agreeing with it.
+func besideTracks(tracks []lineclock.Track, s lineclock.Skeleton, base []float64) (out []lineclock.Track) {
+	for _, t := range tracks {
+		if t.Number != s.Base && !slices.Contains(s.Agree, t.Number) && !slices.Contains(s.OnTime, t.Number) &&
+			lineclock.Lang(t.Lang) == "en" && lineclock.Whole(t) && besideBase(lineclock.Clean(t.Starts), lineclock.Clean(base)) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func besideBase(track, base []float64) bool {
+	if len(track) == 0 || len(base) == 0 {
+		return false
+	}
+	var said []refWindow
+	for at := math.Max(0, base[0]-5); at < base[len(base)-1]; at += besideStretch {
+		said = append(said, onsetWindow(base, at, besideStretch))
+	}
+	h := hearBase(track, said)
+	return h.ok && math.Abs(h.lag) <= linesAgree+1e-9 && heardShare(track, h.part) >= heardCover
+}
+
+// onsetWindow is a stretch of speech that starts whenever a line does.
+func onsetWindow(starts []float64, at, length float64) refWindow {
+	w := refWindow{Start: at, Kind: "audio", Speech: make([]byte, int(length*syncRate))}
+	const long = syncRate / 5
+	for _, before := range []bool{false, true} { // a line right behind another one starts too
+		for _, t := range starts {
+			i := int(math.Round((t - at) * syncRate))
+			if i <= 0 || i >= len(w.Speech) {
+				continue
+			}
+			if before {
+				w.Speech[i-1] = 0
+				continue
+			}
+			for k := i; k < min(len(w.Speech), i+long); k++ {
+				w.Speech[k] = 1
+			}
+		}
+	}
+	return w
 }
 
 // heardWith is the speech known of the file, read or played, where its unconfirmed base has lines.

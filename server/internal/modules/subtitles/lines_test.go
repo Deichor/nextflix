@@ -1150,7 +1150,7 @@ func TestEnglishTrackBesideAForeignBase(t *testing.T) {
 		{"one that agrees goes first", []lineclock.Track{foreign, track(3, "eng", film), track(4, "eng", eng)}, len(film)},
 		{"none", []lineclock.Track{foreign, track(3, "fre", film)}, 0},
 	} {
-		starts, number := englishOf(c.tracks, s, base)
+		starts, number := englishOf(c.tracks, s, base, nil)
 		if got := len(starts); math.Abs(float64(got-c.want)) > float64(c.want)/20 || (number > 0) != (c.want > 0) {
 			t.Errorf("%s: %d lines of track %d, want %d", c.name, got, number, c.want)
 		}

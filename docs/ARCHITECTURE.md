@@ -1721,7 +1721,8 @@ that change at splits), simplified:
   file's bitrate it waits, and after 3 minutes of waiting the job gives up without marking the timing failed (the
   episode's first request times it). A fit made before any of the file's
   audio was heard is marked pre-timed (`pre`): when the episode opens it is answered `pending` (the subtitle as it
-  is) until the first re-fit with played audio keeps or replaces it (one before any of it was heard keeps it
+  is; not when it is made of the shifts of its lines, which know the whole file: S05E08's pre-timed fit to the speech was
+  2.5 s early in the teaser, its lines were not) until the first re-fit with played audio keeps or replaces it (one before any of it was heard keeps it
   pending; it showed S03E16's, 3 s off in the teaser, from 3 s), a few seconds into the episode, or the played
   windows back it while the re-fits still find no fit (`backsPre`: on them its offsets match more lines than the
   fit moved as a whole by 0.4 s or more within ±15 s, by 3 lines, and beat chance by the gain bar; measured on the
@@ -2095,14 +2096,23 @@ answers stay partial while the job runs, so the players take the new cues by the
   and the one that finds most counts. Such a track never objects to the base, agrees with it in 3 stretches of 12 lines
   or more over 60 % of the film, and is nowhere more than 0.2 s from it (the middle of 5 stretches in a row): some
   files hold two sets of tracks that drift apart by 0.3 s.
-- The words (`lines_words.go`): English texts for the file's English lines (those of its own English track: the base, one
-  that agrees with it, or one its pattern puts on it), from that track when its text is on disk, files
+- The file's own English track, when the base is in another language, often shares no pattern with it though both are on
+  the file's clock: it was timed by hand apart from it, with every start a few tenths away. `besideTracks` (`lines.go`) holds it
+  against the base with the rule that holds a base against the speech (below), the base's line starts as the speech, in
+  stretches of 120 s: at most 0.35 s away and 90 % of its lines confirmed. Of 1,501 English tracks that do not agree with
+  their base 1,242 pass; none did once moved by 1 s or more, as a whole or from some line on (23,598 tries), at another
+  speed or from another film. The weak spot is a track moved for five minutes only and back: 9 of 1,242 pass.
+- The words (`lines_words.go`): English texts for the file's lines, on two sheets, of which the fuller one is used: the lines of
+  its own English track (the base, one that agrees with it, one its pattern puts on it, or one beside it as above) and
+  those of the base, whatever its language, when they differ. They come from the English track when its text is on disk, files
   of the torrent, provider subtitles (up to 4 that fit out of 10 different ones looked at, 16 files at most, OpenSubtitles only from disk; without
   English in the list the providers are searched for it), last the extraction of the track where that is cheap. Each source goes through
-  `lineclock.Fit` onto the file's English lines, counts from a share of 50 % on and fills what the ones before left open. The
+  `lineclock.Fit` onto both, counts from a share of 20 % on, with the lines between proven ones (carried as in the placing), and
+  fills what the ones before left open. Of 40,240 English subtitles of other films none reached 1 %; those of the right title from 20 % on
+  had every proven line within 0.6 s, under it some were 5 s off. The
   offline translator makes them Turkish (kept per file and text) and `linewords.Place` compares. Without a service or
   an English text the pattern stands alone.
-- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s (1 s when the pattern is another track's) the line is left
+- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s (1 s when the pattern or the words are another track's than the base) the line is left
   out, and over 5 % of those refuse the subtitle. A line between two anchors at most 120 s and 0.3 s of shift apart gets their
   shift, one before the first or after the last at most 60 s away. In a stretch in
   doubt (two languages name the same other offset) nothing is an anchor: its lines are shown when the lines on both sides
@@ -2114,6 +2124,12 @@ answers stay partial while the job runs, so the players take the new cues by the
   too. A line over 1 s from the one it says, which cannot move there and is on no other, is left out. A subtitle of
   which most lines start with the ones they say, or with a line of the track whose pattern it has, was made on the file's
   times and is left alone.
+- Clear but not proven (`lines_shift.go`): with 30 % or more of its lines proven by the pattern, over 60 % of the
+  dialogue, and no doubt about the base, the shifts of those lines time the subtitle in place of the fit to the speech
+  (`decide`). The speech knows a break only as well as the windows around it, the pattern has the lines of the whole
+  file; where neither line next to a break is proven it breaks where most lines start with one of the track, at the
+  longest pause of those places. The state is `synced` (`live` while it plays), the header `no`. On damaged tracks 1.3 % of all lines
+  or fewer end up over 1 s off from that bar on. When the words then speak against the pattern the speech times it again.
 - A subtitle whose words are not the file's while the texts cover 80 % of it (another episode) is `replaced` by the first of
   3 others that is proven.
 - What a proven result means elsewhere: `store` lets no other timing overwrite it, `fitOf` gives `fitProven`, the ranking puts it

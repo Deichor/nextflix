@@ -242,6 +242,9 @@ type syncMeta struct {
 	Aside bool `json:"aside,omitempty"`
 	// Lines: made by the proof of its lines (proven, or replaced by a proven one)
 	Lines *linesMeta `json:"lines,omitempty"`
+	// LineShifts: the fit is the shifts of its lines, too few of which are proven (lines_shift.go);
+	// the version of the proof
+	LineShifts int `json:"line_shifts,omitempty"`
 }
 
 // syncVersion is the version of the timing. A result of an older one is timed again when it is
@@ -577,7 +580,8 @@ func (y *syncer) nextPick(ctx context.Context, hash string, index int, inner str
 
 // answer is the stored answer of key; a provisional one is marked live (pending while nothing
 // fits yet) and partial while more audio may come. A pre-timed fit shows once a re-fit with the
-// played audio backed it: fits from the read windows alone can miss a teaser's own offset.
+// played audio backed it: fits from the read windows alone can miss a teaser's own offset. One made
+// of the shifts of its lines saw every line of the file and shows at once.
 func (y *syncer) answer(key string, base []byte, listening func() bool) (FileAnswer, bool) {
 	a, ok := y.result(key, base)
 	if !ok {
@@ -836,7 +840,8 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	if f != nil {
 		y.saveLive(f) // the file has a timed subtitle: keep its live windows (and the own-track check)
 	}
-	if tooLittleRef(r.ref, r.live) {
+	shifts, byLines := y.shiftsOf(key)
+	if !byLines && tooLittleRef(r.ref, r.live) {
 		return false // too little to tell yet
 	}
 	served := y.meta(key)
@@ -844,7 +849,13 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	if prev.stale() {
 		prev = nil // an older timing's result holds back nothing (rate, hysteresis)
 	}
-	m, vtt, r := y.fitAside(ctx, inner, hash, index, r, base, read, prev, complete)
+	var m syncMeta
+	var vtt []byte
+	if byLines {
+		m, vtt = shiftedByLines(shifts, base, mergeWindows(r.ref.Windows, r.live), ref.Probe.Duration)
+	} else {
+		m, vtt, r = y.fitAside(ctx, inner, hash, index, r, base, read, prev, complete)
+	}
 	ref, live = r.ref, r.live
 	provisional := !ref.Full && y.svc.cfg.LiveTiming && !complete
 	if provisional && !m.fits() && takesCopy(prev) {
@@ -876,7 +887,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 		}
 		return true
 	}
-	if keepStable(prev, m, base, ref.Probe.Duration, complete) {
+	if !byLines && keepStable(prev, m, base, ref.Probe.Duration, complete) {
 		if _, ok := y.result(key, base); ok {
 			if prev.Pre && len(live) > 0 {
 				showPre()
@@ -887,7 +898,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 			return true
 		}
 	}
-	if off, note := y.offSpeech(key, hash, index, base, prev, m, vtt, ref.Probe.Duration, complete); off {
+	if off, note := y.offSpeech(key, hash, index, base, prev, m, vtt, ref.Probe.Duration, complete); off && !byLines {
 		if _, ok := y.result(key, base); ok {
 			y.logHeld(key, inner, hash, index, prev, m, note, len(live), liveSecs)
 			y.keepRates(key, prev, m)
@@ -898,7 +909,7 @@ func (y *syncer) decide(ctx context.Context, inner, hash string, index int, base
 	// so until played audio backs it, also after the file opened: a re-fit then stores the same
 	// offsets again (keepStable), and that showed The Mentalist S03E16's pre-timed fit, 3 s off in
 	// the teaser, from 3 s on
-	pre := provisional && len(live) == 0 && (!y.livePlaying(syncFileKey(hash, index)) || prev != nil && prev.Pre)
+	pre := provisional && !byLines && len(live) == 0 && (!y.livePlaying(syncFileKey(hash, index)) || prev != nil && prev.Pre)
 	// A viewer keeps a replacement while one fits: the subtitle's fit does not swap the lines back
 	keepsAlt := prev != nil && prev.State == syncStateReplaced && m.fits() && y.watched(key)
 	wantsAlt := !m.fits() && !(provisional && m.Fit.linedUp() && (prev == nil || prev.State != syncStateReplaced))
@@ -1322,12 +1333,16 @@ func logSync(inner, hash string, index int, m syncMeta, took time.Duration) {
 	if m.Pre {
 		extra += " (pre-timed: shown once the played audio backs it)"
 	}
+	missed := missedNote(f)
+	if m.LineShifts > 0 {
+		extra, missed = extra+" by the shifts of its lines", ""
+	}
 	live := ""
 	if m.LiveWindows > 0 {
 		live = fmt.Sprintf(" (%d live, %.0f s played)", m.LiveWindows, m.LiveSeconds)
 	}
 	log.Printf("subtitles: timing of %s on %s:%d: %s%s (scale %.4f, offsets %s, score %.2f over %.2f, peak %.2f%s; %s reference, %d windows%s, %s) id=%s",
-		shortSubID(inner), hash[:8], index, m.State, extra, f.Scale, offsetsText(f), f.Score, f.Base, f.Peak, missedNote(f),
+		shortSubID(inner), hash[:8], index, m.State, extra, f.Scale, offsetsText(f), f.Score, f.Base, f.Peak, missed,
 		m.Ref, m.Windows, live, took.Round(100*time.Millisecond), syncLogID(inner, hash, index))
 }
 

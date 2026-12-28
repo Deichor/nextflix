@@ -19,7 +19,9 @@ const (
 	linesPatternOwn   = 0.80 // ...when it proves this much itself; carried lines may have an error of their own
 	linesMinPlaced    = 0.80 // of the lines, for the state "proven"; foreign subtitles reached 11 %
 	linesAgree        = 0.35 // seconds the two proofs may differ on a line
-	linesAgreeOther   = 1.0  // the same when the pattern is another track's: its language splits lines elsewhere
+	linesAgreeOther   = 1.0  // the same when one of them is another track's: its language splits lines elsewhere
+	linesOtherMore    = 1.05 // another track must have this much more of the pattern than the base
+	linesWordsOn      = 0.5  // share of the words' lines that start with one of the base, else they are another track's
 	linesMaxConflicts = 0.05 // of the lines both speak about
 	linesCarryShift   = 0.30 // two proven lines this close in shift carry the lines between them
 	linesCarrySpan    = 120.0
@@ -108,16 +110,13 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		return slices.ContainsFunc(base.doubt, func(s lineclock.Span) bool { return t >= s.From && t <= s.To })
 	}
 	agree := linesAgree
+	if track == nil && !wordsOnBase(words, base.starts) {
+		track = base.starts // seen from the words the base is the other one
+	}
 	if track != nil {
 		agree = linesAgreeOther
 	}
 	at := make([]float64, len(cues))
-	const (
-		open = iota
-		anchor
-		carried
-		conflict
-	)
 	state := make([]byte, len(cues))
 	both := 0
 	for k := range starts {
@@ -127,7 +126,7 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 			both++
 			if math.Abs(fit.Lines[k].At-by.Lines[k].Start) > agree {
 				p.conflicts++
-				state[k] = conflict
+				state[k] = lineConflict
 				continue
 			}
 			at[k] = fit.Lines[k].At
@@ -139,7 +138,7 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 			continue
 		}
 		if !doubtful(at[k]) {
-			state[k] = anchor
+			state[k] = lineAnchor
 		}
 	}
 	if float64(p.conflicts) > linesMaxConflicts*float64(both) {
@@ -147,35 +146,11 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		return p
 	}
 
-	// Carry: the lines around the proven ones
-	shift := func(k int) float64 { return at[k] - starts[k]*rate }
-	put := func(from, to int, by float64, ok func(k int) bool) {
-		for k := from; k < to; k++ {
-			if state[k] == open && ok(k) {
-				at[k], state[k] = starts[k]*rate+by, carried
-			}
-		}
-	}
-	always := func(int) bool { return true }
-	last := -1
-	for k := range starts {
-		if state[k] != anchor {
-			continue
-		}
-		if last < 0 {
-			put(0, k, shift(k), func(i int) bool { return starts[k]-starts[i] <= linesCarryEdge })
-		} else if a, b := shift(last), shift(k); math.Abs(a-b) <= linesCarryShift && starts[k]-starts[last] <= linesCarrySpan {
-			put(last+1, k, (a+b)/2, always)
-		}
-		last = k
-	}
-	if last >= 0 {
-		put(last+1, len(starts), shift(last), func(i int) bool { return starts[i]-starts[last] <= linesCarryEdge })
-	}
+	carryLines(starts, at, state, rate)
 
 	var kept []int
 	for k, i := range order {
-		placed := state[k] == anchor || state[k] == carried
+		placed := state[k] == lineAnchor || state[k] == lineCarried
 		if placed && len(kept) > 0 {
 			// Neighbours keep their order, lines that start together stay together
 			prev := kept[len(kept)-1]
@@ -195,7 +170,10 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 			kept = append(kept, k)
 		}
 	}
-	p.fit = lineFit(kept, starts, at, rate)
+	p.fit = lineFit(kept, starts, at, rate, base.starts)
+	if pattern && track != nil {
+		p.fit = lineFit(kept, starts, at, rate, track)
+	}
 	{
 		where, lines, fixed := make([]float64, len(kept)), make([]liveCue, len(kept)), make([]bool, len(kept))
 		for n, k := range kept {
@@ -246,6 +224,52 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 	return p
 }
 
+const (
+	lineOpen = iota
+	lineAnchor
+	lineCarried
+	lineConflict
+)
+
+// carryLines gives the open lines around proven ones, the anchors, the shift of those.
+func carryLines(starts, at []float64, state []byte, rate float64) {
+	shift := func(k int) float64 { return at[k] - starts[k]*rate }
+	put := func(from, to int, by float64, ok func(k int) bool) {
+		for k := from; k < to; k++ {
+			if state[k] == lineOpen && ok(k) {
+				at[k], state[k] = starts[k]*rate+by, lineCarried
+			}
+		}
+	}
+	always := func(int) bool { return true }
+	last := -1
+	for k := range starts {
+		if state[k] != lineAnchor {
+			continue
+		}
+		if last < 0 {
+			put(0, k, shift(k), func(i int) bool { return starts[k]-starts[i] <= linesCarryEdge })
+		} else if a, b := shift(last), shift(k); math.Abs(a-b) <= linesCarryShift && starts[k]-starts[last] <= linesCarrySpan {
+			put(last+1, k, (a+b)/2, always)
+		}
+		last = k
+	}
+	if last >= 0 {
+		put(last+1, len(starts), shift(last), func(i int) bool { return starts[i]-starts[last] <= linesCarryEdge })
+	}
+}
+
+func wordsOnBase(words []linewords.Line, base []float64) bool {
+	starts := make([]float64, len(words))
+	for i, w := range words {
+		starts[i] = w.Start
+	}
+	slices.Sort(starts)
+	base = slices.Clone(base)
+	slices.Sort(base)
+	return shareOn(starts, base, exactOn) >= linesWordsOn
+}
+
 // patternFit fits a subtitle on the base or, where more of it is found, on a track that is on its time: a
 // translation has the lines of the track it was made from. track is that one, nil for the base.
 func patternFit(starts []float64, base lineBase) (fit lineclock.Fitted, track []float64) {
@@ -254,7 +278,7 @@ func patternFit(starts []float64, base lineBase) (fit lineclock.Fitted, track []
 		if fit.Share >= linesPatternAlone {
 			break
 		}
-		if f := lineclock.Fit(starts, o); f.Share > fit.Share {
+		if f := lineclock.Fit(starts, o); f.Share > fit.Share*linesOtherMore {
 			fit, track = f, o
 		}
 	}
@@ -263,8 +287,32 @@ func patternFit(starts []float64, base lineBase) (fit lineclock.Fitted, track []
 
 const lineNoLength = 2.0 // seconds, for a cue whose own end is broken
 
-// lineFit sums the placed lines up as offsets: a new segment where the shift leaves the one before.
-func lineFit(kept []int, starts, at []float64, rate float64) syncFit {
+// lineFit sums the placed lines up as offsets: a new segment where the shift leaves the one before. Between the
+// last line on a shift and the first on the next it breaks where most open lines start with one of the track, at
+// the longest pause of those places: that left 1 % of all lines over 1 s off instead of 4 %.
+func lineFit(kept []int, starts, at []float64, rate float64, track []float64) syncFit {
+	track = slices.Clone(track)
+	slices.Sort(track)
+	on := func(k int, shift float64) int {
+		if t := starts[k]*rate + shift; math.Abs(track[nearestAt(track, t)]-t) <= exactOn {
+			return 1
+		}
+		return 0
+	}
+	breakAt := func(last, next int, a, b float64) float64 {
+		score, best, pause, at := 0, -1, 0.0, next
+		for k := last + 1; k < next; k++ {
+			score += on(k, b)
+		}
+		for k := last + 1; k <= next; k++ {
+			if gap := starts[k] - starts[k-1]; score > best || score == best && gap > pause {
+				best, pause, at = score, gap, k
+			}
+			score += on(k, a) - on(k, b)
+		}
+		return starts[at] * rate
+	}
+	last := -1
 	f := syncFit{Scale: rate}
 	var shifts []float64
 	flush := func() {
@@ -279,14 +327,14 @@ func lineFit(kept []int, starts, at []float64, rate float64) syncFit {
 		s := at[k] - u
 		if len(f.Segments) == 0 || math.Abs(s-first) > linesCarryShift {
 			flush()
-			from := u
-			if len(f.Segments) == 0 {
-				from = 0
+			from := 0.0
+			if n := len(f.Segments); n > 0 {
+				from = breakAt(last, k, f.Segments[n-1].Offset, s)
 			}
 			f.Segments = append(f.Segments, syncSegment{From: from})
 			first = s
 		}
-		shifts = append(shifts, s)
+		shifts, last = append(shifts, s), k
 	}
 	flush()
 	return f
