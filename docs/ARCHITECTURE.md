@@ -2112,16 +2112,27 @@ answers stay partial while the job runs, so the players take the new cues by the
   had every proven line within 0.6 s, under it some were 5 s off. The
   offline translator makes them Turkish (kept per file and text) and `linewords.Place` compares. Without a service or
   an English text the pattern stands alone.
-- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s (1 s when the pattern or the words are another track's than the base) the line is left
-  out, and over 5 % of those refuse the subtitle. A line between two anchors at most 120 s and 0.3 s of shift apart gets their
+- Placing: the lines either method proves are the anchors. Where both speak and differ by more than 0.35 s (1 s when the pattern or the words are another track's than the base) the line is no
+  anchor, and over 5 % of those refuse the subtitle. A line between two anchors at most 120 s and 0.3 s of shift apart gets their
   shift, one before the first or after the last at most 60 s away. In a stretch in
-  doubt (two languages name the same other offset) nothing is an anchor: its lines are shown when the lines on both sides
-  carry them, not when a cut may lie inside. Lines past the end are left out. `proven` takes 80 % of the lines (subtitles of other titles reached 11 %), spanning 60 % of the film's dialogue. Lines left out are not shown; the result
-  counts and names them.
+  doubt (two languages name the same other offset) nothing is an anchor: its lines count when the lines on both sides
+  carry them, not when a cut may lie inside. Lines past the end are not shown. `proven` takes 80 % of the lines (subtitles of other titles reached 11 %), spanning 60 % of the film's dialogue. The lines
+  without a proof then get a place too (next point); they never help to reach the 80 %.
+- The other lines (`lines_open.go`) of a proven subtitle are shown as well, at the shift of the proven lines around them: *near*, between two
+  shifts at most 1 s apart, half way; *chosen*, around a cut, on the shift before or the one after, with one break in
+  order. The break weighs, for just these two shifts, the starts of the base, of the English and the other tracks, the words and where the
+  line alike starts, the speech heard so far, and the pauses. What each says counts by how often it says so of this
+  subtitle's proven lines in place and 1.3 to 3.7 s away. *Likely*: the choice has less than 95 %, the lines fit neither shift well (a scene
+  between two cuts can have its own: from 3 lines on it gets it when the evidence is clear), they lie before the first or after the
+  last proven line, or their words are in a line elsewhere. A translator's credits go with their neighbours and decide nothing.
+  The result counts each kind and names the likely lines, which make the header `part`.
+  Measured on subtitles whose true times are known, cut anew in four places, only the lines without a proof: over 1 s off
+  were none of the near, 0.02 to 0.13 % of the chosen and 2.0 to 2.4 % of the likely lines. With a scene of its own shift at every cut, 9 % of
+  the chosen and 26 to 41 % of the likely ones.
 - Times of its own (`lines_exact.go`): a subtitle timed by hand has an error on every line, which the shift of its neighbours
   keeps. Where the words tell which line of the file a line says, it starts with that one; a line without known words
   takes the only free line within 0.7 s. The order stays, the second half of a split line and lines the pattern proves
-  too. A line over 1 s from the one it says, which cannot move there and is on no other, is left out. A subtitle of
+  too. A line over 1 s from the one it says, which cannot move there and is on no other, is only likely. A subtitle of
   which most lines start with the ones they say, or with a line of the track whose pattern it has, was made on the file's
   times and is left alone.
 - Clear but not proven (`lines_shift.go`): with 30 % or more of its lines proven by the pattern, over 60 % of the
@@ -2196,6 +2207,8 @@ English text that no Turkish line covers. Without an English text nothing is fil
 - Filled in this order, each at its base time: `own` (its unplaced lines, between the placed ones around them, by their
   words), `other` (proven other Turkish subtitles, only where all a line covers is missing), `ai` (Claude, the filling of
   [holes](API.md#holes), nearest to the player first), `offline` (the offline translation, when Claude is off, has no valid key or gave up). A line whose words are said next to it is left out.
+- Lines that are only likely in place give way to `own` and `other` ones, all between two proven lines or none, and only when
+  no line of the file is missing there then (`instead`).
 - The answer is `proven` and partial while the search or Claude runs. `X-Subtitle-Holes` counts what was missing.
 
 **No Turkish subtitle anywhere** (`lines_offline.go`). An English one takes the way above, by the pattern alone, and its

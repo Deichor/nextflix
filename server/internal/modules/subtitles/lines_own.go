@@ -48,6 +48,7 @@ type ownLines struct {
 	From    []float64 `json:"from"`  // its line starts, sorted
 	To      []float64 `json:"to,omitempty"`
 	Rate    float64   `json:"rate,omitempty"`
+	Loose   bool      `json:"loose,omitempty"` // some of To are only likely
 }
 
 // ownSub tells an own Turkish subtitle, which has no file in its id but its torrent's.
@@ -197,14 +198,16 @@ func judgeOwn(cues []liveCue, base lineBase) ownLines {
 		v.To[i] = -1
 	}
 	far := 0.0
-	for _, c := range p.cues {
+	sure := make([]bool, len(cues))
+	for n, c := range p.cues {
 		if i, err := strconv.Atoi(c.text); err == nil {
-			v.To[i] = c.start
+			v.To[i], sure[i] = c.start, p.how[n] == shownProven
+			v.Loose = v.Loose || p.how[n] == shownLikely
 			far = math.Max(far, math.Abs(c.start-v.From[i]))
 		}
 	}
-	if far <= linesAgree && inPlace(func(i int) bool { return v.To[i] >= 0 }) {
-		v.State, v.To, v.Rate = ownFits, nil, 0
+	if far <= linesAgree && inPlace(func(i int) bool { return sure[i] }) {
+		v.State, v.To, v.Rate, v.Loose = ownFits, nil, 0, false
 	}
 	return v
 }
@@ -357,7 +360,7 @@ func (s *Service) withOwn(ctx context.Context, id string, a FileAnswer, t float6
 		}
 		return a
 	}
-	a = y.provenOn(a, hash, index)
+	a = y.provenOn(a, hash, index, v.Loose)
 	if v.State == ownFits {
 		return a
 	}

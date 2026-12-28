@@ -68,6 +68,7 @@ type lineFill struct {
 	Missing int        `json:"missing"`
 	Holes   []subHole  `json:"holes,omitempty"` // the missing lines by stretch
 	Lines   []fillLine `json:"lines,omitempty"`
+	Instead []int      `json:"instead,omitempty"` // lines shown that Lines stand in for, their place was only likely
 }
 
 type fillInput struct {
@@ -76,7 +77,35 @@ type fillInput struct {
 	cues             []liveCue // of the subtitle
 	at               []float64 // file time of each, -1 without a place; nil unknown
 	shown            []liveCue
+	likely           []int // of shown: the place is only likely
 	rate             float64
+}
+
+// without is in with some of its shown lines taken out.
+func (in fillInput) without(out []int) fillInput {
+	if len(out) == 0 {
+		return in
+	}
+	gone := map[float64]bool{}
+	shown := in.shown
+	in.shown = nil
+	for k, c := range shown {
+		if slices.Contains(out, k) {
+			gone[c.start] = true
+		} else {
+			in.shown = append(in.shown, c)
+		}
+	}
+	for _, c := range in.shown {
+		delete(gone, c.start)
+	}
+	in.at = slices.Clone(in.at)
+	for i, t := range in.at {
+		if gone[t] {
+			in.at[i] = -1
+		}
+	}
+	return in
 }
 
 // lineGaps finds the lines of the base nobody says in Turkish.
@@ -319,6 +348,37 @@ func (g *lineGaps) fromOwn(in fillInput, shown []liveCue) ([]liveCue, []fillLine
 	return shown, out
 }
 
+// replaced are the lines of likely places that others stand in for: shown and lines are what is found without them.
+// All between two proven lines go or none does, and only when nothing of the file is missing there then.
+func (g *lineGaps) replaced(in fillInput, shown []liveCue, lines []fillLine) (out []int) {
+	free := g.free(shown)
+	for a := 0; a < len(in.likely); {
+		b := a + 1
+		for b < len(in.likely) && in.likely[b] == in.likely[b-1]+1 {
+			b++
+		}
+		from, to := 0.0, math.Inf(1)
+		if k := in.likely[a]; k > 0 {
+			from = in.shown[k-1].start
+		}
+		if k := in.likely[b-1]; k+1 < len(in.shown) {
+			to = in.shown[k+1].start
+		}
+		inside := func(t float64) bool { return t > from && t < to }
+		n := 0
+		for _, l := range lines {
+			if inside(l.Start) {
+				n++
+			}
+		}
+		if 2*n > b-a && !slices.ContainsFunc(free, func(i int) bool { return inside(g.lines[i].Start) }) {
+			out = append(out, in.likely[a:b]...)
+		}
+		a = b
+	}
+	return out
+}
+
 // fromOther fills gaps with the lines another subtitle, placed on the file, has at their times.
 func (g *lineGaps) fromOther(name string, cues, shown []liveCue) ([]liveCue, []fillLine) {
 	var out []fillLine
@@ -462,7 +522,9 @@ func (y *syncer) fillOf(inner, hash string, index int) fillInput {
 	}
 	sort.SliceStable(order, func(a, b int) bool { return in.cues[order[a]].start < in.cues[order[b]].start })
 	for k, i := range order {
-		in.at[i] = in.shown[k].start
+		if in.at[i] = in.shown[k].start; slices.Contains(m.Lines.Likely, i) {
+			in.likely = append(in.likely, k)
+		}
 	}
 	return in
 }
@@ -498,9 +560,12 @@ func (y *syncer) fillLines(ctx context.Context, in fillInput) (*lineFill, error)
 	}
 	fk := syncFileKey(in.hash, in.index)
 	g := newLineGaps(film, texts.Lines)
-	shown := slices.Clone(in.shown)
-	sort.SliceStable(shown, func(i, j int) bool { return shown[i].start < shown[j].start })
-	if free := g.free(shown); len(free) > 0 && y.svc.cfg.Translator != nil {
+	sorted := func(in fillInput) []liveCue {
+		shown := slices.Clone(in.shown)
+		sort.SliceStable(shown, func(i, j int) bool { return shown[i].start < shown[j].start })
+		return shown
+	}
+	if free := g.free(sorted(in.without(in.likely))); len(free) > 0 && y.svc.cfg.Translator != nil {
 		lines := make([]lineText, len(free))
 		for k, i := range free {
 			lines[k] = g.lines[i]
@@ -515,28 +580,46 @@ func (y *syncer) fillLines(ctx context.Context, in fillInput) (*lineFill, error)
 		}
 	}
 	f := &lineFill{Version: linesVersion, For: shownSum(in.shown), Cover: texts.Cover}
-	missing := g.open(shown)
-	f.Missing, f.Holes = len(missing), g.stretches(missing, shown)
-	var got []fillLine
-	shown, got = g.fromOwn(in, shown)
-	f.Lines = append(f.Lines, got...)
 	alts := y.alternatives(in.hash, in.index, in.inner)
 	slices.SortStableFunc(alts, func(a, b string) int {
 		return cmp.Compare(y.patternOf(b, in.hash, in.index), y.patternOf(a, in.hash, in.index))
 	})
-	for _, alt := range alts {
-		if len(g.open(shown)) == 0 {
-			break
+	found := func(in fillInput) ([]liveCue, []fillLine, error) {
+		shown, lines := g.fromOwn(in, sorted(in))
+		for _, alt := range alts {
+			if len(g.open(shown)) == 0 {
+				break
+			}
+			cues, err := y.provenCues(ctx, in.hash, in.index, film, alt)
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if o := y.fillOf(alt, in.hash, in.index); o.key != "" && len(o.likely) > 0 {
+				cues = o.without(o.likely).shown
+			}
+			if err == nil && cues != nil {
+				var got []fillLine
+				shown, got = g.fromOther(shortSubID(alt), cues, shown)
+				lines = append(lines, got...)
+			}
 		}
-		cues, err := y.provenCues(ctx, in.hash, in.index, film, alt)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err == nil && cues != nil {
-			shown, got = g.fromOther(shortSubID(alt), cues, shown)
-			f.Lines = append(f.Lines, got...)
-		}
+		return shown, lines, nil
 	}
+	if len(in.likely) > 0 {
+		shown, lines, err := found(in.without(in.likely))
+		if err != nil {
+			return nil, err
+		}
+		f.Instead = g.replaced(in, shown, lines)
+	}
+	in = in.without(f.Instead)
+	missing := g.open(sorted(in))
+	f.Missing, f.Holes = len(missing), g.stretches(missing, sorted(in))
+	shown, lines, err := found(in)
+	if err != nil {
+		return nil, err
+	}
+	f.Lines = lines
 	turkish := len(f.Lines)
 	for _, i := range g.open(shown) {
 		l := g.lines[i]
@@ -641,7 +724,7 @@ func (s *Service) withFill(ctx context.Context, a FileAnswer, in fillInput, t fl
 	var open []int
 	var ask []liveCue
 	lines := slices.Clone(f.Lines)
-	shown := slices.Clone(in.shown)
+	shown := slices.Clone(in.without(f.Instead).shown)
 	for i, l := range lines {
 		if l.From == fillOwn || l.From == fillOther {
 			shown = append(shown, liveCue{l.Start, l.End, l.Turkish})

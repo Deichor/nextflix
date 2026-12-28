@@ -31,16 +31,21 @@ const (
 
 // lineBase is what a file's own tracks say about its lines (a usable lineFilm).
 type lineBase struct {
-	starts []float64
-	others [][]float64 // lineFilm.Others
-	doubt  []lineclock.Span
-	end    float64 // of the file, 0 unknown
+	starts  []float64
+	others  [][]float64 // lineFilm.Others
+	english []float64   // starts of the file's own English track
+	speech  []refWindow // heard of the file so far
+	doubt   []lineclock.Span
+	end     float64 // of the file, 0 unknown
 }
 
 type linePlacing struct {
-	cues      []liveCue // placed, by start
+	cues      []liveCue // shown, by start
+	how       []byte    // of each (shownProven...)
+	sure      int       // of them shownProven
 	total     int
 	unplaced  []int // indexes of the subtitle's cues, also those past the end
+	likely    []int // the same of the shownLikely ones
 	pastEnd   int
 	conflicts int
 	pattern   float64 // shares proven by each
@@ -55,7 +60,7 @@ func (p linePlacing) share() float64 {
 	if p.total == 0 {
 		return 0
 	}
-	return float64(len(p.cues)) / float64(p.total)
+	return float64(p.sure) / float64(p.total)
 }
 
 // alone reports whether the pattern said enough: the words are not needed.
@@ -149,7 +154,8 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 	carryLines(starts, at, state, rate)
 
 	var kept []int
-	for k, i := range order {
+	past, apart := make([]bool, len(cues)), make([]bool, len(cues)) // past the end; its words are in a line elsewhere
+	for k := range order {
 		placed := state[k] == lineAnchor || state[k] == lineCarried
 		if placed && len(kept) > 0 {
 			// Neighbours keep their order, lines that start together stay together
@@ -163,9 +169,8 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 		switch {
 		case placed && base.end > 0 && at[k] >= base.end:
 			p.pastEnd++
-			p.unplaced = append(p.unplaced, i)
+			past[k] = true
 		case !placed || at[k] < 0:
-			p.unplaced = append(p.unplaced, i)
 		default:
 			kept = append(kept, k)
 		}
@@ -188,12 +193,49 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 			if at[k] = where[n]; keep {
 				still = append(still, k)
 			} else {
-				p.unplaced = append(p.unplaced, order[k])
+				apart[k] = true
 			}
 		}
 		kept = still
 	}
-	slices.Sort(p.unplaced)
+	p.sure = len(kept)
+	switch {
+	case len(kept) == 0:
+		p.why = "neither the pattern nor the words fit"
+	case p.share() < linesMinPlaced:
+		p.why = "too few lines placed"
+	case at[kept[len(kept)-1]]-at[kept[0]] < linesMinSpan*(slices.Max(base.starts)-slices.Min(base.starts)):
+		p.why = "it covers too little of the file"
+	default:
+		p.proven = true
+	}
+	how := make([]byte, len(cues))
+	if p.proven {
+		// Proven or not is said; now the lines without a proof of their own are shown too
+		sub := make([]linewords.Line, len(cues))
+		for k, i := range order {
+			sub[k] = linewords.Line{Start: cues[i].start, End: cues[i].end, Text: plainText(cues[i].text)}
+		}
+		how = openLines(sub, at, kept, rate, openEvidence(base, track, sub, words))
+		kept = kept[:0]
+		for k := range order {
+			switch end := base.end; {
+			case past[k]:
+			case end > 0 && at[k] >= end:
+				p.pastEnd++
+			case at[k] < 0 && at[k]+(sub[k].End-sub[k].Start)*rate < openShortest:
+			default:
+				at[k] = max(at[k], 0)
+				switch {
+				case apart[k]: // often the second half of a line of the file, and then in place
+					how[k] = shownLikely
+				case how[k] != shownProven && openCredit.MatchString(sub[k].Text):
+					how[k] = shownCredit
+				}
+				kept = append(kept, k)
+			}
+		}
+	}
 	for n, k := range kept {
 		c := cues[order[k]]
 		length := c.end - c.start
@@ -208,18 +250,18 @@ func placeLines(cues []liveCue, base lineBase, words []linewords.Line, whole boo
 				break
 			}
 		}
-		p.cues = append(p.cues, liveCue{start: at[k], end: end, text: c.text})
+		p.cues, p.how = append(p.cues, liveCue{start: at[k], end: end, text: c.text}), append(p.how, how[k])
 	}
-
-	switch {
-	case len(p.cues) == 0:
-		p.why = "neither the pattern nor the words fit"
-	case p.share() < linesMinPlaced:
-		p.why = "too few lines placed"
-	case p.cues[len(p.cues)-1].start-p.cues[0].start < linesMinSpan*(slices.Max(base.starts)-slices.Min(base.starts)):
-		p.why = "it covers too little of the file"
-	default:
-		p.proven = true
+	shown := map[int]bool{}
+	for _, k := range kept {
+		if shown[order[k]] = true; how[k] == shownLikely {
+			p.likely = append(p.likely, order[k])
+		}
+	}
+	for i := range cues {
+		if !shown[i] {
+			p.unplaced = append(p.unplaced, i)
+		}
 	}
 	return p
 }

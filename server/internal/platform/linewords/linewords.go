@@ -463,24 +463,7 @@ type Match struct {
 func Said(sub, file []Line) []Match {
 	out := make([]Match, len(sub))
 	at := byStart(file)
-	words, bag := make([][]string, len(file)), map[string]float64{}
-	for i, l := range file {
-		words[i] = stems(l.Text)
-		for _, w := range words[i] {
-			bag[w]++
-		}
-	}
-	mine := make([][]string, len(sub))
-	for i, l := range sub {
-		mine[i] = stems(l.Text)
-		for _, w := range mine[i] {
-			bag[w]++
-		}
-	}
-	for w, n := range bag {
-		idf := math.Log(float64(len(sub)+len(file)) / n)
-		bag[w] = idf * idf
-	}
+	words, mine, bag := weighed(sub, file)
 	length := func(words []string) float64 {
 		sum := 0.0
 		for _, w := range words {
@@ -516,4 +499,98 @@ func Said(sub, file []Line) []Match {
 		}
 	}
 	return out
+}
+
+// Likeness tells how alike a subtitle line and the file are where the line would stand.
+type Likeness struct {
+	file       []Line
+	at         []int // of file, by start
+	longest    float64
+	words, sub [][]string
+	bag        map[string]float64
+}
+
+func NewLikeness(sub, file []Line) *Likeness {
+	l := &Likeness{file: file, at: byStart(file)}
+	l.words, l.sub, l.bag = weighed(sub, file)
+	for _, f := range file {
+		l.longest = max(l.longest, min(f.End-f.Start, likeLong))
+	}
+	return l
+}
+
+const (
+	likeNear = 0.5  // seconds a line of the file may lie outside the subtitle line
+	likeLong = 15.0 // no line is shown longer
+)
+
+// At is the likeness of subtitle line i, shown from start to end, to the lines the file has then: to the closest one
+// or to all together. -1: the line or the file has no words there. off is how long after start the closest one starts.
+func (l *Likeness) At(i int, start, end float64) (like, off float64) {
+	mine := l.sub[i]
+	if len(mine) == 0 {
+		return -1, 0
+	}
+	cosine := func(theirs []string) float64 {
+		shared, a, b := 0.0, 0.0, 0.0
+		for _, w := range mine {
+			a += l.bag[w]
+		}
+		for _, w := range theirs {
+			if b += l.bag[w]; slices.Contains(mine, w) {
+				shared += l.bag[w]
+			}
+		}
+		if shared == 0 {
+			return 0
+		}
+		return shared / math.Sqrt(a*b)
+	}
+	best := -1.0
+	var all []string
+	from, _ := slices.BinarySearchFunc(l.at, start-l.longest-likeNear, func(j int, t float64) int { return compare(l.file[j].Start, t) })
+	for _, j := range l.at[from:] {
+		f := l.file[j]
+		if f.Start > end+likeNear {
+			break
+		}
+		if f.End < start-likeNear || len(l.words[j]) == 0 {
+			continue
+		}
+		if c := cosine(l.words[j]); c > best {
+			best, off = c, f.Start-start
+		}
+		for _, w := range l.words[j] {
+			if !slices.Contains(all, w) {
+				all = append(all, w)
+			}
+		}
+	}
+	if len(all) > 0 {
+		best = max(best, cosine(all))
+	}
+	return best, off
+}
+
+// weighed are the words of both and the weight of each word: rare ones say more.
+func weighed(sub, file []Line) (words, mine [][]string, bag map[string]float64) {
+	words, mine, bag = make([][]string, len(file)), make([][]string, len(sub)), map[string]float64{}
+	for i, l := range file {
+		words[i] = stems(l.Text)
+	}
+	for i, l := range sub {
+		mine[i] = stems(l.Text)
+	}
+	for _, ls := range [][][]string{words, mine} {
+		for _, l := range ls {
+			for _, w := range l {
+				bag[w]++
+			}
+		}
+	}
+	for w, n := range bag {
+		idf := math.Log(float64(len(sub)+len(file)) / n)
+		bag[w] = idf * idf
+	}
+	return words, mine, bag
 }

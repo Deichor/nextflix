@@ -65,7 +65,7 @@ type lineSpan struct {
 func (f *lineFilm) usable() bool { return f.State == linesConfirmed || f.Checked }
 
 func (f *lineFilm) base() lineBase {
-	return lineBase{starts: f.Base, others: f.Others, doubt: f.Doubt, end: f.End}
+	return lineBase{starts: f.Base, others: f.Others, english: f.English, doubt: f.Doubt, end: f.End}
 }
 
 // outside: lines of the base start before or after the part the speech confirmed.
@@ -435,9 +435,11 @@ func englishOf(tracks []lineclock.Track, s lineclock.Skeleton, base lineBase, be
 				cues[i].start = at
 			}
 			if p := placeLines(cues, base, nil, false); p.proven {
-				fits, fitted = make([]float64, len(p.cues)), t.Number
+				fits, fitted = nil, t.Number
 				for i, c := range p.cues {
-					fits[i] = c.start
+					if p.how[i] == shownProven {
+						fits = append(fits, c.start)
+					}
 				}
 			}
 		}

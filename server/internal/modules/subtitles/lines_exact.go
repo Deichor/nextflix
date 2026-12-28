@@ -18,12 +18,12 @@ const (
 	exactTaken = 0.2  // seconds around a line of the file in which another one shown takes it
 	exactRoom  = 0.3  // a line is moved only where it stays this long
 	exactSame  = 0.8  // likeness of a line that is that one and no more: two lines made one have less
-	exactLost  = 1.0  // seconds: a line this far from the one it says is not shown there
+	exactLost  = 1.0  // seconds: a line this far from the one it says has no proof there
 	exactReach = 0.7  // a line without known words belongs to the only free line of the file within this
 )
 
 // exactLines moves the placed lines (their file times are at, in order) to the starts of the file's lines
-// they say. fixed ones stay. It returns which are kept: one that says a line far from its place, and
+// they say. fixed ones stay. It returns which are proven there: one that says a line far from its place, and
 // cannot be moved there, is not.
 func exactLines(at []float64, cues []liveCue, fixed []bool, base, track []float64, words []linewords.Line) []bool {
 	keep := slices.Repeat([]bool{true}, len(at))
@@ -89,6 +89,16 @@ func exactLines(at []float64, cues []liveCue, fixed []bool, base, track []float6
 			return l.Start >= at[i]-exactLost && l.Start < want[i]-exactRoom && !near(next(i, -1), l.Start)
 		})
 	}
+	// begins: it stands on a line of the file it shares words with, and the far one it is more like is its second half
+	begins := func(i int) bool {
+		if math.Abs(want[i]-at[i]) <= exactLost {
+			return false
+		}
+		mine := linewords.Stems(sub[i].Text)
+		return slices.ContainsFunc(words, func(l linewords.Line) bool {
+			return math.Abs(l.Start-at[i]) <= linesAgree && slices.ContainsFunc(linewords.Stems(l.Text), func(w string) bool { return slices.Contains(mine, w) })
+		})
+	}
 	// split: it is in place, on a line of the file whose words it shares with the one it was matched with
 	split := func(i int) (on, turned bool) {
 		b, ok := onLine(at[i])
@@ -99,7 +109,7 @@ func exactLines(at []float64, cues []liveCue, fixed []bool, base, track []float6
 		for again := true; again; { // a line may have to wait until the next one has moved on
 			again = false
 			for i := range at {
-				if !sure[i] || !keep[i] || !fits(i, want[i]) {
+				if !sure[i] || !keep[i] || !fits(i, want[i]) || begins(i) {
 					continue
 				}
 				if on, turned := split(i); !both(i) && !(on && (turned || said[i].Score < exactSame)) {
@@ -110,7 +120,7 @@ func exactLines(at []float64, cues []liveCue, fixed []bool, base, track []float6
 	}
 	move()
 	for i := range at {
-		if on, turned := split(i); sure[i] && !both(i) && !on && !turned && math.Abs(want[i]-at[i]) > exactLost {
+		if on, turned := split(i); sure[i] && !both(i) && !on && !turned && !begins(i) && math.Abs(want[i]-at[i]) > exactLost {
 			keep[i] = false
 		}
 	}

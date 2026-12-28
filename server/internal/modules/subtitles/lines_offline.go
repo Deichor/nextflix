@@ -163,7 +163,8 @@ func (y *syncer) onLines(ctx context.Context, src, lang string) (FileAnswer, boo
 	if cues == nil {
 		return FileAnswer{unsettled: err != nil}, false
 	}
-	return y.provenOn(FileAnswer{VTT: renderVTT(cues, false), Sync: syncStateProven}, hash, index), true
+	key, _ := syncKey(inner, hash, index)
+	return y.provenOn(FileAnswer{VTT: renderVTT(cues, false), Sync: syncStateProven}, hash, index, y.loose(key)), true
 }
 
 // ownOnLines marks the answer of a track of the file, the source of a Turkish translation, whose cues sit on its
@@ -179,7 +180,7 @@ func (y *syncer) ownOnLines(src, lang string, a FileAnswer) FileAnswer {
 		w := waitingFor(film)
 		a.Proven, a.unsettled = w.Proven, w.unsettled
 	} else if onBase(aiCues(a.VTT), film) {
-		a = y.provenOn(a, hash, index)
+		a = y.provenOn(a, hash, index, false)
 	}
 	return a
 }

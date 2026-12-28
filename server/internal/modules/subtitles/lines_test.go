@@ -640,11 +640,11 @@ func TestPatternAndWordsDisagree(t *testing.T) {
 		}
 	}
 	p := placeLines(film, base, late, true)
-	if !p.proven || p.conflicts == 0 || len(p.unplaced) < p.conflicts {
-		t.Fatalf("proven %v (%s), %d conflicts, %d unplaced", p.proven, p.why, p.conflicts, len(p.unplaced))
+	if !p.proven || p.conflicts == 0 || p.sure > len(film)-p.conflicts || len(p.likely) < p.conflicts {
+		t.Fatalf("proven %v (%s), %d conflicts, %d proven lines, %d likely", p.proven, p.why, p.conflicts, p.sure, len(p.likely))
 	}
-	for _, c := range p.cues {
-		if !slices.ContainsFunc(film, func(l liveCue) bool { return l.text == c.text && math.Abs(l.start-c.start) < 0.35 }) {
+	for i, c := range p.cues {
+		if p.how[i] == shownProven && !slices.ContainsFunc(film, func(l liveCue) bool { return l.text == c.text && math.Abs(l.start-c.start) < 0.35 }) {
 			t.Errorf("a line at %.2f where only one of the two has it", c.start)
 		}
 	}
@@ -693,7 +693,8 @@ func TestPlacedLinesKeepToTheirRules(t *testing.T) {
 	}
 }
 
-// Where the file's tracks contradict each other a line is shown when the lines on both sides moved alike.
+// Where the file's tracks contradict each other a line goes with the lines on both sides; with a cut in there the words
+// tell which.
 func TestLinesInAStretchInDoubt(t *testing.T) {
 	film, base, words := placeInputs(13)
 	at := len(film) / 2
@@ -704,7 +705,7 @@ func TestLinesInAStretchInDoubt(t *testing.T) {
 		name  string
 		after float64 // what the lines after the stretch are moved by on top
 		shown int
-	}{{"the same shift", 0, 6}, {"a cut inside", 2, 0}} {
+	}{{"the same shift", 0, 6}, {"a cut inside", 2, 6}} {
 		sub := movedCues(film, func(x float64) float64 {
 			if x > to {
 				return x + 4 + c.after
@@ -713,11 +714,14 @@ func TestLinesInAStretchInDoubt(t *testing.T) {
 		})
 		p := placeLines(sub, base, words, true)
 		n := 0
-		for _, l := range p.cues {
+		for i, l := range p.cues {
 			if l.start < from || l.start > to {
 				continue
 			}
 			n++
+			if c.after > 0 && p.how[i] == shownProven {
+				t.Errorf("%s: a line at %.2f counts as proven", c.name, l.start)
+			}
 			if !slices.ContainsFunc(film, func(f liveCue) bool { return f.text == l.text && math.Abs(f.start-l.start) < .05 }) {
 				t.Errorf("%s: a line at %.2f that is not there", c.name, l.start)
 			}

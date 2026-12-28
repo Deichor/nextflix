@@ -647,7 +647,7 @@ used up, listed after the other items of its language; `ai_from`: the language a
 | `original` | not timed: made for the file (torrent file, embedded track, OpenSubtitles hash match) or no file named in the id | as the track (live embedded tracks are) |
 | `pending` | not timed yet (no reference yet, or nothing fits so far, or a fit to the speech made before the file played that its played audio did not back yet): served as it is | yes while the timing runs or the file plays |
 | `live` | timed (or replaced by a fitting subtitle) from what was read and played so far, or by the shifts of its lines when too few of them could be proven; changes as more plays | yes while the file plays, then `no-store` without the marker |
-| `proven` | every line shown is placed on the times of the file's own tracks, final; `X-Subtitle-Proven` says whether all of those are confirmed | no |
+| `proven` | every line of the subtitle (but those past the end of the file) is placed on the times of the file's own tracks, final; `X-Subtitle-Proven` says whether all of those are confirmed | no |
 | `synced` | timed to fit the file, final | no |
 | `unchanged` | already fitted, served as it is, final | no |
 | `replaced` | did not fit: the best fitting other subtitle of its language is served, final | no |
@@ -660,7 +660,7 @@ used up, listed after the other items of its language; `ai_from`: the language a
 | Value | Meaning |
 |---|---|
 | `yes` | they do: `proven`, a proven `replaced`, the file's own subtitle that passed the check (`original` as it is, `proven` when it had to be moved), or a Turkish translation of an English subtitle placed the same way |
-| `part` | the lines are placed the same way, but the file's own times are not confirmed everywhere: the speech reached only a part of them, or its tracks contradict each other in a stretch. Every line stays where it is if more is confirmed |
+| `part` | the lines are placed the same way, but the file's own times are not confirmed everywhere: the speech reached only a part of them, its tracks contradict each other in a stretch, or the place of some lines (around a cut, before the first or after the last proven one) is only the likelier one. Every line stays where it is if more is confirmed |
 | `checking` | the proof runs or waits (for speech, for its turn), the timing by the speech can still improve, it would be `part` and the speech of the playing file can still confirm more, or the lines shown were placed by an older version and are being made again (never the state `proven` on a complete answer) |
 | `no` | the proof ended and could not prove this subtitle on this file |
 | absent | not covered: no file named, not Turkish, only the foreign parts, an AI translation of a subtitle that is not proven on the file, an OpenSubtitles hash match |

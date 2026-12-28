@@ -240,7 +240,7 @@ func TestGapsAreFilledInOrder(t *testing.T) {
 				Sub{ID: h.turkish(t, "2|b|2|7|1", other), Source: SourceTurkceAltyazi, Language: "tr"},
 				Sub{ID: h.sub(t, SourceSubDL, "en", "77", english(film)), Source: SourceSubDL, Language: "en"})
 			a := h.finish(t, inner)
-			if a.Sync != syncStateProven || a.Proven != provenYes {
+			if a.Sync != syncStateProven || a.Proven != provenPart {
 				t.Fatalf("%q, proven %q", a.Sync, a.Proven)
 			}
 			if n := len(wantFilled(t, a, film, linesAgree)); n < len(film)-2 {

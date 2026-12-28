@@ -21,12 +21,17 @@ const (
 // fitProven is fitOf's answer for a subtitle whose lines are proven.
 const fitProven = 2
 
-// linesMeta is how the lines of a proven result were placed. The unplaced ones are not shown.
+// linesMeta is how the lines of a proven result were placed. The unplaced ones are not shown; Near, Chosen, Likely
+// and Credits are shown without a proof of their own (lines_open.go).
 type linesMeta struct {
 	Version   int     `json:"version"`
 	Total     int     `json:"total"`
 	Unplaced  []int   `json:"unplaced,omitempty"` // indexes of the cues of the subtitle whose lines are served
 	PastEnd   int     `json:"past_end,omitempty"` // of them: past the end of the file
+	Near      int     `json:"near,omitempty"`
+	Chosen    int     `json:"chosen,omitempty"`
+	Likely    []int   `json:"likely,omitempty"` // indexes of cues, as Unplaced
+	Credits   int     `json:"credits,omitempty"`
 	Conflicts int     `json:"conflicts,omitempty"`
 	Pattern   float64 `json:"pattern"` // shares proven by each
 	Words     float64 `json:"words"`
@@ -129,8 +134,8 @@ func (y *syncer) linesWanted(inner, hash string, index int) (string, bool) {
 }
 
 // provenOn says of an answer whose lines have the file's times how much of those is confirmed by now. The lines do
-// not depend on it: they stay where they are when more is.
-func (y *syncer) provenOn(a FileAnswer, hash string, index int) FileAnswer {
+// not depend on it: they stay where they are when more is. loose: the place of some is only likely.
+func (y *syncer) provenOn(a FileAnswer, hash string, index int, loose bool) FileAnswer {
 	fk := syncFileKey(hash, index)
 	f := y.knownFilm(fk)
 	if f != nil && f.outside() {
@@ -145,12 +150,18 @@ func (y *syncer) provenOn(a FileAnswer, hash string, index int) FileAnswer {
 		if y.svc.flights.running(hearingFlight(fk)) || y.moreSpeech(hash, index) {
 			a.Proven = provenChecking
 		}
-	case len(f.Doubt) > 0:
+	case len(f.Doubt) > 0 || loose:
 		a.Proven = provenPart
 	default:
 		a.Proven = provenYes
 	}
 	return a
+}
+
+// loose reports whether a result shows lines whose place is only the likelier one.
+func (y *syncer) loose(key string) bool {
+	m := y.meta(key)
+	return m != nil && m.Lines != nil && len(m.Lines.Likely) > 0
 }
 
 // pretimeLines is startLines for a file that does not play yet (pretimeOne).
@@ -189,7 +200,7 @@ func (y *syncer) untilProven(key, inner, hash string, index int, base []byte, a 
 		return a
 	}
 	if a.lines {
-		return y.provenOn(a, hash, index)
+		return y.provenOn(a, hash, index, y.loose(key))
 	}
 	a.Proven = provenNo
 	t, _ := y.lastTry(key)
@@ -284,10 +295,13 @@ func (y *syncer) proveLines(ctx context.Context, inner, hash string, index int, 
 // the words too.
 func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lineFilm, sub []byte, turkish bool, open func(linePlacing)) (linePlacing, fileWords) {
 	cues := vttCues(sub)
+	base := film.base()
+	ref, _, _ := y.knownRef(hash, index)
+	base.speech = y.speechOf(hash, index, ref)
 	place := func(words []linewords.Line, whole bool) linePlacing {
 		y.lines.sem <- struct{}{}
 		defer func() { <-y.lines.sem }()
-		return placeLines(cues, film.base(), words, whole)
+		return placeLines(cues, base, words, whole)
 	}
 	p := place(nil, false)
 	if p.alone() || !turkish {
@@ -307,6 +321,7 @@ func (y *syncer) placeSub(ctx context.Context, hash string, index int, film *lin
 func (y *syncer) storeLines(key, inner, hash string, index int, base []byte, m syncMeta, p linePlacing, start time.Time) syncMeta {
 	m.Fit, m.Ref = p.fit, "lines"
 	m.Lines = &linesMeta{Version: linesVersion, Total: p.total, Unplaced: p.unplaced, PastEnd: p.pastEnd, Conflicts: p.conflicts,
+		Near: p.count(shownNear), Chosen: p.count(shownChosen), Likely: p.likely, Credits: p.count(shownCredit),
 		Pattern: p.pattern, Words: p.words}
 	y.storeWatched(key, inner, hash, index, base, y.meta(key), m, renderVTT(p.cues, false))
 	logLines(inner, hash, index, m.State, p, start)
@@ -317,12 +332,16 @@ func (y *syncer) storeLines(key, inner, hash string, index int, base []byte, m s
 }
 
 func logLines(inner, hash string, index int, state string, p linePlacing, start time.Time) {
-	fit := ""
+	fit, more := "", ""
+	if n := len(p.cues) - p.sure; n > 0 {
+		more = fmt.Sprintf("; %d more shown: %d between near shifts, %d on a shift by evidence, %d on the likelier one, %d of the translator", n,
+			p.count(shownNear), p.count(shownChosen), p.count(shownLikely), p.count(shownCredit))
+	}
 	if len(p.fit.Segments) > 0 {
 		fit = fmt.Sprintf(", scale %.4f, offsets %s", p.fit.Scale, offsetsText(p.fit))
 	}
-	log.Printf("subtitles: lines of %s on %s:%d: %s (%d of %d lines placed, %d unplaced, %d of them past the end; proven by the pattern %.0f %%, by the words %.0f %%, %d conflicts%s; %s) id=%s",
-		shortSubID(inner), hash[:8], index, state, len(p.cues), p.total, len(p.unplaced), p.pastEnd, 100*p.pattern, 100*p.words,
+	log.Printf("subtitles: lines of %s on %s:%d: %s (%d of %d lines placed%s; %d not shown, %d of them past the end; proven by the pattern %.0f %%, by the words %.0f %%, %d conflicts%s; %s) id=%s",
+		shortSubID(inner), hash[:8], index, state, p.sure, p.total, more, len(p.unplaced), p.pastEnd, 100*p.pattern, 100*p.words,
 		p.conflicts, fit, time.Since(start).Round(100*time.Millisecond), syncLogID(inner, hash, index))
 }
 
