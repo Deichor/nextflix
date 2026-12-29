@@ -48,14 +48,14 @@ type addInput struct {
 	HEVC       bool      `json:"hevc"`
 	HDR        bool      `json:"hdr"`
 	AudioLang  string    `json:"audio_lang"`
-	SubsOff    bool      `json:"subs_off"`
+	SubLang    string    `json:"sub_lang"`
 }
 
 const maxItems = 60
 
 var (
 	imagePath = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.(jpg|png|webp|svg)$`)
-	langCode  = regexp.MustCompile(`^([a-z]{2}|original)?$`)
+	langCode  = regexp.MustCompile(`^([a-z]{2,3}|original)?$`)
 	idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
@@ -69,7 +69,8 @@ func (h handler) add(c *gin.Context) {
 	profile := httpserver.ProfileID(c)
 	var in addInput
 	if err := c.ShouldBindJSON(&in); err != nil || profile == 0 || len(in.Items) == 0 || len(in.Items) > maxItems ||
-		(in.MaxQuality != 0 && in.MaxQuality != 1080 && in.MaxQuality != 720) || !langCode.MatchString(in.AudioLang) {
+		(in.MaxQuality != 0 && in.MaxQuality != 1080 && in.MaxQuality != 720) || !langCode.MatchString(in.AudioLang) ||
+		(in.SubLang != "off" && !langCode.MatchString(in.SubLang)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid download request"})
 		return
 	}
@@ -81,7 +82,7 @@ func (h handler) add(c *gin.Context) {
 			return
 		}
 		d := Download{MediaType: i.MediaType, TmdbID: i.TmdbID, Title: strings.TrimSpace(i.Title), Year: i.Year, Runtime: i.Runtime,
-			MaxQuality: in.MaxQuality, HEVC: in.HEVC, HDR: in.HDR, Lang: lang, AudioLang: in.AudioLang, SubsOff: in.SubsOff}
+			MaxQuality: in.MaxQuality, HEVC: in.HEVC, HDR: in.HDR, Lang: lang, AudioLang: in.AudioLang, SubLang: in.SubLang}
 		if i.MediaType == "tv" {
 			d.Season, d.Episode, d.EpisodeTitle = i.Season, i.Episode, i.EpisodeTitle
 		}
@@ -166,28 +167,30 @@ func (h handler) file(c *gin.Context) {
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName(d)}))
 	c.Header("Cache-Control", "private, no-cache")
 	c.Header("ETag", `"`+d.ID+`"`)
-	before := c.Writer.Size()
 	h.s.open(d.ID)
-	r := &tailReader{File: f, size: fi.Size()}
+	r := &startReader{File: f, start: -1}
 	http.ServeContent(c.Writer, c.Request, "", fi.ModTime(), r)
-	h.s.closed(d.ID, c.Request.Method == http.MethodGet && r.end && c.Writer.Size() > before && c.Request.Context().Err() == nil)
+	// Several ranges in one answer come with headers between them: their sizes say nothing
+	if r.start < 0 || strings.Contains(c.GetHeader("Range"), ",") {
+		h.s.closed(d.ID, 0, 0, fi.Size())
+		return
+	}
+	h.s.closed(d.ID, r.start, r.start+int64(max(c.Writer.Size(), 0)), fi.Size())
 }
 
-// tailReader notes whether the last byte was read.
-type tailReader struct {
+// startReader notes where the first read began.
+type startReader struct {
 	*os.File
-	size int64
-	end  bool
+	start int64
 }
 
-func (t *tailReader) Read(b []byte) (int, error) {
-	n, err := t.File.Read(b)
-	if n > 0 {
-		if at, e := t.File.Seek(0, io.SeekCurrent); e == nil && at >= t.size {
-			t.end = true
+func (r *startReader) Read(b []byte) (int, error) {
+	if r.start < 0 {
+		if at, err := r.File.Seek(0, io.SeekCurrent); err == nil {
+			r.start = at
 		}
 	}
-	return n, err
+	return r.File.Read(b)
 }
 
 var unsafeName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)

@@ -41,7 +41,7 @@ function Row({ d }: { d: Download }) {
   const status =
     d.state === 'ready' ? [d.quality, size].filter(Boolean).join(' · ')
     : d.state === 'failed' ? t(REASONS[d.reason ?? 'error'] ?? 'downloads.failed')
-    : d.state === 'queued' ? t('downloads.queued')
+    : d.state === 'queued' ? t(d.reason === 'offline' ? 'downloads.offline' : 'downloads.queued')
     : d.state === 'finding' ? t('downloads.finding')
     : f.number(d.progress, { style: 'percent' });
 

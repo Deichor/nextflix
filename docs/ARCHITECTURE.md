@@ -2262,19 +2262,22 @@ answers `{"lines":[...]}`, same count and order; `GET /health`. The engine is Be
 `modules/downloads` keeps the queue and the files; `cmd/nextflix/downloads.go` gives it the sources
 (`streaming/download.go`) and the subtitles (`subtitles/download.go`). One title is prepared at a time:
 
-1. The source is picked the way a player's is. If it breaks, one other source is tried.
+1. The source is picked the way a player's is. If it breaks, one other source is tried. Without internet the
+   queue waits.
 2. ffmpeg writes video and audio to a temporary file. The video is copied when the device plays it, otherwise
-   re-encoded; audio becomes AAC (at most 2 tracks).
+   re-encoded at low CPU priority, outside the viewers' `STREAM_MAX_TRANSCODES`; audio becomes AAC (at most 2 tracks).
 3. The subtitle timing hears the dialogue of that file from start to end. It is read from the written file, not from the
    source: when a source changes its channels midway, ffmpeg restarts the audio filter and pads it again, which moved
    every later line by that much.
-4. The best Turkish (Turkish profiles) and English subtitles that fit are added as text tracks. One that does not fit is
-   left out, since nobody can correct a file that was already downloaded.
+4. The best subtitles that fit, in the chosen language, Turkish (Turkish profiles) and English, are added as text tracks. One that does not fit is
+   left out, since nobody can correct a file that was already downloaded. At most 2 per title come from OpenSubtitles,
+   whose daily quota viewers share.
 
 - Speed: ffmpeg reads through a loopback feed (`streaming/downloadfeed.go`) at an even `DOWNLOADS_MAX_MBIT` (40). It
   waits while a stream starts and takes only what playing streams leave.
-- Space: all files stay under `DOWNLOADS_MAX_GB` (60). Files a device already saved are deleted first, and any file not
-  used for 48 hours.
+  A source that gives under 32 KB/s for 3 minutes counts as broken.
+- Space: all files stay under `DOWNLOADS_MAX_GB` (60). To make room, files a device already saved are deleted. Any file
+  not used for 48 hours goes too.
 - Web (`features/downloads`): the browser that asked saves the file by itself once it is ready. Watching offline inside
   the web app would need a service worker, which browsers only allow over HTTPS.
 

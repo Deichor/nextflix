@@ -23,12 +23,20 @@ type downloadFeed struct {
 	next   time.Time // when the next piece may be read
 	rate   float64   // bytes/s, 0 = wait, negative = no limit
 	rateAt time.Time
+
+	// Time spent waiting for the source and what it gave, since the last check
+	waited time.Duration
+	given  int64
+	breaks int // times in a row it broke off early
 }
 
 const (
 	tsFeedPiece = 32 << 10
 	tsFeedCheck = time.Second // how long a rate holds before room is asked again
 	tsFeedHeld  = 250 * time.Millisecond
+	tsFeedMin   = 32 << 10 // bytes/s; a source below this would hold up the queue for days
+	tsFeedOK    = 4 << 20  // a connection that gave this much was not a failed one
+	tsFeedTries = 10
 )
 
 var tsFeedClient = &http.Client{Transport: &http.Transport{DisableCompression: true, ResponseHeaderTimeout: tsDownloadStall}}
@@ -66,13 +74,17 @@ func (f *downloadFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(res.StatusCode)
 	buf := make([]byte, tsFeedPiece)
+	var total int64
 	for {
 		if f.wait(r.Context(), len(buf)) != nil {
 			return
 		}
 		silent := time.AfterFunc(tsDownloadStall, func() { f.dead(errors.New("the source stalled")) })
+		asked := time.Now()
 		n, err := res.Body.Read(buf)
 		silent.Stop()
+		total += int64(n)
+		f.judge(time.Since(asked), int64(n))
 		if n > 0 {
 			f.refund(len(buf) - n)
 			if _, werr := w.Write(buf[:n]); werr != nil {
@@ -82,10 +94,39 @@ func (f *downloadFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			if err != io.EOF && r.Context().Err() == nil {
 				log.Printf("download: the source broke off: %v", err)
+				f.broke(total)
 				panic(http.ErrAbortHandler) // ffmpeg reconnects where it was
 			}
 			return
 		}
+	}
+}
+
+// judge gives up on a source that is too slow; time the feed itself held back does not count.
+func (f *downloadFeed) judge(waited time.Duration, n int64) {
+	f.mu.Lock()
+	f.waited += waited
+	f.given += n
+	due := f.waited >= tsDownloadStall
+	slow := due && float64(f.given) < tsFeedMin*f.waited.Seconds()
+	if due {
+		f.waited, f.given = 0, 0
+	}
+	f.mu.Unlock()
+	if slow {
+		f.dead(errors.New("the source is too slow"))
+	}
+}
+
+func (f *downloadFeed) broke(total int64) {
+	f.mu.Lock()
+	if f.breaks++; total >= tsFeedOK {
+		f.breaks = 0
+	}
+	often := f.breaks >= tsFeedTries
+	f.mu.Unlock()
+	if often {
+		f.dead(errors.New("the source keeps breaking off"))
 	}
 }
 

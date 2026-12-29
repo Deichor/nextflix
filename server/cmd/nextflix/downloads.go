@@ -71,7 +71,18 @@ func (m downloadMedia) Write(ctx context.Context, d downloads.Download, src down
 		tracks = append(tracks, sub)
 		subs = append(subs, s.Lang)
 	}
-	return audio, subs, m.streaming.FinishDownload(ctx, raw, out, tracks, !d.SubsOff)
+	return audio, subs, m.streaming.FinishDownload(ctx, raw, out, tracks, subtitleShown(d, audio, subs))
+}
+
+// subtitleShown is the players' rule for starting with a subtitle (web pickSubtitle), for the first track.
+func subtitleShown(d downloads.Download, audio, subs []string) bool {
+	if len(subs) == 0 || d.SubLang == "off" {
+		return false
+	}
+	if d.SubLang != "" {
+		return subs[0] == d.SubLang
+	}
+	return d.Lang == "tr" && subs[0] == "tr" && (len(audio) == 0 || audio[0] != "tr")
 }
 
 func envInt(key string, def int) int {

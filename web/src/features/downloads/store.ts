@@ -4,6 +4,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { getApiUrl } from '@/shared/lib/api';
 import { getActiveProfileId, profileHeaders, PROFILE_EVENT } from '@/shared/lib/profile';
 import { playbackCaps, screenQualityCap } from '@/features/watch/api';
+import { normLang } from '@/features/watch/lang';
 import { readPrefs } from '@/features/settings/playerPrefs';
 
 // The server turns a title into one MP4 file; the browser then downloads that file like any other.
@@ -22,6 +23,9 @@ export interface Download {
   year: number;
   image_path: string;
   max_quality: number;
+  /** The file may need these from the device */
+  hevc: boolean;
+  hdr: boolean;
   state: DownloadState;
   reason?: DownloadReason;
   quality?: string;
@@ -124,21 +128,33 @@ export function refreshDownloads(): Promise<void> {
   const req: Promise<void> = fetch(`${getApiUrl()}/api/downloads?profile_id=${profile}`, { cache: 'no-store' })
     .then(res => (res.ok ? res.json() : null))
     .then(data => {
-      if (owner !== profile || !Array.isArray(data?.items)) return;
+      // An answer that a newer request replaced does not know the latest changes
+      if (loading !== req || owner !== profile || !Array.isArray(data?.items)) return;
       loadedAt = Date.now();
       set(data.items);
       saveWaiting();
     })
     .catch(() => { /* asked again while something is being prepared */ })
     .finally(() => {
-      if (loading === req) loading = null;
+      if (loading !== req) return;
+      loading = null;
       schedule();
     });
   loading = req;
   return req;
 }
 
+// The server takes this many titles at once
+const CHUNK = 60;
+
 export async function requestDownload(list: DownloadItem[], quality: DownloadQuality): Promise<boolean> {
+  for (let i = 0; i < list.length; i += CHUNK) {
+    if (!(await requestChunk(list.slice(i, i + CHUNK), quality))) return false;
+  }
+  return true;
+}
+
+async function requestChunk(list: DownloadItem[], quality: DownloadQuality): Promise<boolean> {
   const caps = playbackCaps();
   const prefs = readPrefs(getActiveProfileId());
   try {
@@ -151,7 +167,7 @@ export async function requestDownload(list: DownloadItem[], quality: DownloadQua
         hevc: caps.hevc,
         hdr: caps.hdr,
         audio_lang: prefs.audioLang || '',
-        subs_off: prefs.sub === 'off',
+        sub_lang: prefs.sub === 'off' ? 'off' : normLang(prefs.sub?.lang),
       }),
     });
     if (!res.ok) return false;
@@ -168,6 +184,7 @@ export async function requestDownload(list: DownloadItem[], quality: DownloadQua
 export async function removeDownload(id: string): Promise<void> {
   writeWaiting(readWaiting().filter(x => x !== id));
   set(items.filter(d => d.id !== id));
+  loading = null; // its answer would bring the row back
   await fetch(`${getApiUrl()}/api/downloads/${id}`, { method: 'DELETE' }).catch(() => {});
   loading = null;
   await refreshDownloads();
@@ -215,8 +232,9 @@ export function useDownloads(): Download[] {
   return list;
 }
 
-/** The newest download of a movie or episode. */
+/** The newest download of a movie or episode that this device can play. */
 export function findDownload(list: Download[], item: Pick<DownloadItem, 'media_type' | 'tmdb_id' | 'season' | 'episode'>): Download | null {
-  return list.findLast(d => d.media_type === item.media_type && d.tmdb_id === item.tmdb_id &&
+  const caps = playbackCaps();
+  return list.findLast(d => (caps.hevc || !d.hevc) && (caps.hdr || !d.hdr) && d.media_type === item.media_type && d.tmdb_id === item.tmdb_id &&
     d.season === (item.season ?? 0) && d.episode === (item.episode ?? 0)) ?? null;
 }

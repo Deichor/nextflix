@@ -94,7 +94,11 @@ func run() error {
 
 	progressSvc := progress.NewService(db)
 	ratingsSvc := ratings.NewService(db, ratings.NewTMDBLookup(tm))
-	profilesSvc := profiles.NewService(db, progressSvc, ratingsSvc)
+	downloadsSvc := downloads.NewService(db, downloads.Config{
+		Dir:      envOr("DOWNLOADS_DIR", "/app/data/downloads"),
+		MaxBytes: int64(envInt("DOWNLOADS_MAX_GB", 60)) << 30,
+	})
+	profilesSvc := profiles.NewService(db, progressSvc, ratingsSvc, downloadsSvc)
 	if err := profilesSvc.EnsureDefault(); err != nil {
 		log.Printf("seed default profile: %v", err)
 	}
@@ -201,12 +205,7 @@ func run() error {
 		},
 	})
 
-	downloadsSvc := downloads.NewService(db, downloads.Config{
-		Dir:      envOr("DOWNLOADS_DIR", "/app/data/downloads"),
-		MaxBytes: int64(envInt("DOWNLOADS_MAX_GB", 60)) << 30,
-		Media:    downloadMedia{streamingSvc, subtitlesSvc},
-	})
-	if err := downloadsSvc.Start(ctx); err != nil {
+	if err := downloadsSvc.Start(ctx, downloadMedia{streamingSvc, subtitlesSvc}); err != nil {
 		log.Printf("downloads are off: %v", err)
 	}
 

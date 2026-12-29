@@ -8,10 +8,10 @@ import (
 const (
 	downloadSubTime  = 3 * time.Minute // finding and timing the subtitle of one language
 	downloadSubTries = 12              // subtitles tried per language
+	downloadListWait = 30 * time.Second
+	// Daily downloads are few and shared with viewers, so a season must not use them up
+	downloadQuotaTries = 2 // OpenSubtitles files per title
 )
-
-// The providers that miss the first answer finish in the background (listWait)
-var downloadListWaits = []time.Duration{0, 8 * time.Second, 12 * time.Second}
 
 // DownloadSub is a subtitle for a downloaded file: its WebVTT, or the number of the file's own
 // text stream when VTT is empty.
@@ -28,41 +28,15 @@ type DownloadSubs struct {
 	picks map[string][]Sub
 }
 
-// ForDownload lists the subtitles of q's file. Timed picks from them once the timing heard the whole
-// file (OpenSpeech).
+// ForDownload lists the subtitles of q's file, waiting for every source: nothing can be added later.
+// Timed picks from them once the timing heard the whole file (OpenSpeech).
 func (s *Service) ForDownload(ctx context.Context, q Query) *DownloadSubs {
 	d := &DownloadSubs{s: s, langs: q.Langs, picks: map[string][]Sub{}}
-	if len(q.Langs) == 0 {
-		return d
-	}
-	for _, wait := range downloadListWaits {
-		if sleepCtx(ctx, wait) != nil {
-			break
-		}
-		items := s.List(ctx, q)
-		for _, lang := range q.Langs {
-			d.picks[lang] = downloadPicks(items, lang)
-		}
-		if len(d.picks[q.Langs[0]]) > 0 {
-			break
-		}
+	items := s.list(ctx, q, downloadListWait, []string{})
+	for _, lang := range q.Langs {
+		d.picks[lang] = downloadPicks(items, lang)
 	}
 	return d
-}
-
-// dropUnreadable leaves out the leading picks whose provider gives no file (quota used up, dead link).
-func (s *Service) dropUnreadable(ctx context.Context, picks []Sub) []Sub {
-	for len(picks) > 0 && picks[0].Source != SourceEmbedded && ctx.Err() == nil {
-		id := picks[0].ID
-		if inner, _, _, ok := unwrapSyncID(id); ok {
-			id = inner
-		}
-		if _, err := s.File(ctx, id); err == nil {
-			break
-		}
-		picks = picks[1:]
-	}
-	return picks
 }
 
 // Own lists the file's own text streams Timed may answer with.
@@ -82,8 +56,9 @@ func (d *DownloadSubs) Own() []int {
 // correct a downloaded file later, so one that does not fit is left out.
 func (d *DownloadSubs) Timed(ctx context.Context) []DownloadSub {
 	var out []DownloadSub
+	quota := downloadQuotaTries
 	for _, lang := range d.langs {
-		if sub, ok := d.s.downloadLang(ctx, d.picks[lang]); ok {
+		if sub, ok := d.s.downloadLang(ctx, d.picks[lang], &quota); ok {
 			sub.Lang = lang
 			out = append(out, sub)
 		}
@@ -91,23 +66,29 @@ func (d *DownloadSubs) Timed(ctx context.Context) []DownloadSub {
 	return out
 }
 
-func (s *Service) downloadLang(ctx context.Context, picks []Sub) (DownloadSub, bool) {
+func (s *Service) downloadLang(ctx context.Context, picks []Sub, quota *int) (DownloadSub, bool) {
 	ctx, cancel := context.WithTimeout(ctx, downloadSubTime)
 	defer cancel()
-	for try := 0; try < downloadSubTries && len(picks) > 0; try++ {
-		if picks = s.dropUnreadable(ctx, picks); len(picks) == 0 {
-			break
-		}
-		it := picks[0]
-		picks = picks[1:]
+	tries := 0
+	for _, it := range picks {
 		if n, ok := ownStream(it); ok {
 			return DownloadSub{Stream: n}, true
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || tries == downloadSubTries {
 			break
 		}
-		if vtt, ok := s.downloadSub(ctx, it.ID); ok {
+		if it.Source == SourceOpenSubtitles {
+			if *quota == 0 {
+				continue
+			}
+			*quota--
+		}
+		vtt, read, ok := s.downloadSub(ctx, it.ID)
+		if ok {
 			return DownloadSub{VTT: vtt}, true
+		}
+		if read {
+			tries++
 		}
 	}
 	return DownloadSub{}, false
@@ -143,26 +124,38 @@ func downloadPicks(items []Sub, lang string) []Sub {
 }
 
 // downloadSub times a subtitle with the speech heard so far, the whole file once it was written.
-// Nothing more of the source is read for it.
-func (s *Service) downloadSub(ctx context.Context, id string) ([]byte, bool) {
+// Nothing more of the source is read for it. read is false when its provider gave no file.
+func (s *Service) downloadSub(ctx context.Context, id string) (vtt []byte, read, ok bool) {
 	inner, hash, index, timed := unwrapSyncID(id)
 	if !timed { // made for this file
 		b, err := s.File(ctx, id)
-		return b, err == nil && len(b) > 0
+		return b, err == nil, err == nil && len(b) > 0
 	}
 	base, err := s.File(ctx, inner)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	key, err := syncKey(inner, hash, index)
 	if err != nil {
-		return nil, false
+		return nil, true, false
 	}
-	if m := s.sync.meta(key); m == nil || m.Live || m.stale() {
+	m := s.sync.meta(key)
+	if m.stale() {
+		s.sync.forget(key) // timed by an older version: refitSubs would keep it as final
+		m = nil
+	}
+	if m == nil || m.Live {
 		s.sync.refitSubs(s.sync.liveFile(hash, index), []servedSub{{key: key, inner: inner, fk: syncFileKey(hash, index), hash: hash, index: index}})
 	}
 	a, ok := s.sync.answer(key, base, func() bool { return false })
-	return a.VTT, ok && downloadFits(a)
+	return a.VTT, true, ok && downloadFits(a)
+}
+
+// forget drops the stored result of key until it is timed again.
+func (y *syncer) forget(key string) {
+	y.mu.Lock()
+	y.metas[key] = nil
+	y.mu.Unlock()
 }
 
 func downloadFits(a FileAnswer) bool {

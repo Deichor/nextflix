@@ -25,14 +25,14 @@ type Download struct {
 	ImagePath    string `json:"image_path"`
 
 	MaxQuality int    `json:"max_quality"` // 1080 or 720; 0 = no cap
-	HEVC       bool   `json:"-"`
-	HDR        bool   `json:"-"`
+	HEVC       bool   `json:"hevc"`        // the device that asked plays it, so the file may need it
+	HDR        bool   `json:"hdr"`
 	Lang       string `json:"-"`
 	AudioLang  string `json:"-"` // the player's audio preference ("original", a language, "")
-	SubsOff    bool   `json:"-"`
+	SubLang    string `json:"-"` // the player's subtitle choice ("off", a language, "" = none made)
 
 	State string `json:"state"`
-	// Why it failed: offline, not_out, not_found, full, error
+	// Why it failed (queued: what it waits for): offline, not_out, not_found, full, error
 	Reason  string `json:"reason,omitempty"`
 	Quality string `json:"quality,omitempty"`
 	Size    int64  `json:"size,omitempty"`

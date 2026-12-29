@@ -173,8 +173,9 @@ func TestWriteDownload(t *testing.T) {
 			t.Errorf("stream %d: %s, want %s", i, lines[i], w)
 		}
 	}
-	if !strings.Contains(lines[3], "1") || !strings.Contains(lines[3], "tur") || !strings.Contains(lines[4], "eng") {
-		t.Errorf("subtitles: %v", lines[3:])
+	if !strings.Contains(lines[3], "1") || !strings.Contains(lines[3], "tur") || !strings.Contains(lines[4], "eng") ||
+		!strings.Contains(lines[1], "eng") || !strings.Contains(lines[2], "tur") {
+		t.Errorf("languages: %v", lines)
 	}
 	head := make([]byte, 64)
 	f, _ := os.Open(out)

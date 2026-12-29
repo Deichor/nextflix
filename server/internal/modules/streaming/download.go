@@ -19,9 +19,8 @@ import (
 // that other players open too: indexed at the front, AAC audio, subtitles as text tracks.
 
 const (
-	tsDownloadStall     = 3 * time.Minute // nothing written for this long: the source is dead
-	tsDownloadAudioMax  = 2
-	tsDownloadTranscode = 6 * time.Hour // a download waits for a transcode slot, a viewer never does for it
+	tsDownloadStall    = 3 * time.Minute // the source gave nothing for this long
+	tsDownloadAudioMax = 2
 )
 
 // DownloadQuery names what to download and what the device plays.
@@ -63,13 +62,20 @@ func (s *Service) FindDownload(ctx context.Context, d DownloadQuery) (DownloadSo
 		return DownloadSource{}, DownloadError{"offline"}
 	}
 	key := tsResolveKey(q)
+	// Asked for by a person: the search must not give way to another title's playback until it fails
+	w := s.holdWarm(key)
+	s.markIntent(w)
 	res, ok := s.cachedFor(key, q)
 	if ok && tsHashIn(res.Hash, q.avoid) {
 		s.forgetSource(key)
 		ok = false
 	}
 	if ok {
-		if why, _ := s.verifyCached(ctx, q, res, 0, s.holdWarm(key)); why != "" {
+		why, _ := s.verifyCached(ctx, q, res, 0, w)
+		if ctx.Err() != nil {
+			return DownloadSource{}, ctx.Err()
+		}
+		if why != "" {
 			q.avoid = append(q.avoid, strings.ToLower(res.Hash))
 			s.forgetSource(key)
 			ok = false
@@ -79,9 +85,11 @@ func (s *Service) FindDownload(ctx context.Context, d DownloadQuery) (DownloadSo
 		if _, blocked := s.notOut(q); blocked {
 			return DownloadSource{}, DownloadError{"not_out"}
 		}
-		f, done := tsJoinAvoiding(ctx, func() (*tsFlight, bool) { return s.startResolve(key, q) }, q.avoid, func(string) {
-			s.forgetSource(key)
-		})
+		start := func() (*tsFlight, bool) {
+			s.markIntent(s.holdWarm(key))
+			return s.startResolve(key, q)
+		}
+		f, done := tsJoinAvoiding(ctx, start, q.avoid, func(string) { s.forgetSource(key) })
 		switch {
 		case !done:
 			return DownloadSource{}, ctx.Err()
@@ -91,6 +99,8 @@ func (s *Service) FindDownload(ctx context.Context, d DownloadQuery) (DownloadSo
 			return DownloadSource{}, DownloadError{"not_found"}
 		case f.err != nil:
 			return DownloadSource{}, f.err
+		case tsHashIn(f.res.Hash, d.Avoid): // avoided ones are only ranked last
+			return DownloadSource{}, DownloadError{"not_found"}
 		}
 		res = f.res
 	}
@@ -135,13 +145,6 @@ func (s *Service) WriteDownload(ctx context.Context, d DownloadWrite) (audio []s
 		return nil, fmt.Errorf("probe: %w", err)
 	}
 	plan := probe.videoPlan(d.HEVC)
-	if !plan.copy {
-		release, ok := tsTranscodeSlot(ctx, tsDownloadTranscode)
-		if !ok {
-			return nil, errors.New("no transcode slot")
-		}
-		defer release()
-	}
 	tracks := probe.downloadAudio(d.AudioLangs, d.OrigLang)
 	for _, n := range tracks {
 		audio = append(audio, tsLangCode(tsTag(probe.audioStream(n), "language")))
@@ -269,6 +272,23 @@ func (p *tsProbe) downloadAudio(langs []string, orig string) []int {
 var tsLang3 = map[string]string{"tr": "tur", "en": "eng", "de": "deu", "fr": "fra", "es": "spa", "it": "ita", "pt": "por",
 	"ru": "rus", "ja": "jpn", "ko": "kor", "zh": "zho", "ar": "ara", "nl": "nld", "pl": "pol", "uk": "ukr"}
 
+// mp4Lang is the three-letter code of a tsLangCode, "" when unknown.
+func mp4Lang(code string) string {
+	if l := tsLang3[code]; l != "" || code == "" {
+		return l
+	}
+	best := ""
+	for three, two := range tsISO6392 {
+		if two == code && (best == "" || three < best) {
+			best = three
+		}
+	}
+	if best == "" && len(code) == 3 {
+		return code
+	}
+	return best
+}
+
 func downloadArgs(src string, d DownloadWrite, p *tsProbe, plan tsVideoPlan, audio []int) []string {
 	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}, tsInputGuard()...)
 	args = append(args, "-fflags", "+genpts",
@@ -291,6 +311,9 @@ func downloadArgs(src string, d DownloadWrite, p *tsProbe, plan tsVideoPlan, aud
 		} else {
 			args = append(args, "-c"+spec, a.encoder, "-b"+spec, a.bitrate, "-ar"+spec, "48000",
 				"-filter"+spec, "aresample=async=1,aformat=channel_layouts="+a.layout)
+		}
+		if l := mp4Lang(tsLangCode(tsTag(p.audioStream(n), "language"))); l != "" {
+			args = append(args, "-metadata:s"+spec, "language="+l)
 		}
 		args = append(args, "-disposition"+spec, map[bool]string{true: "default", false: "0"}[i == 0])
 	}
@@ -337,7 +360,7 @@ func finishArgs(in, out string, subs []DownloadSub, subOn bool) []string {
 		args = append(args, "-c:s", "mov_text")
 	}
 	for i, sub := range subs {
-		if l := tsLang3[sub.Lang]; l != "" {
+		if l := mp4Lang(sub.Lang); l != "" {
 			args = append(args, fmt.Sprintf("-metadata:s:s:%d", i), "language="+l)
 		}
 		args = append(args, fmt.Sprintf("-disposition:s:%d", i), map[bool]string{true: "default", false: "0"}[i == 0 && subOn])
@@ -356,7 +379,8 @@ func (s *Service) runDownload(ctx context.Context, d DownloadWrite, args func(sr
 		return err
 	}
 	defer stop()
-	cmd := exec.CommandContext(ctx, "ffmpeg", args(src)...)
+	// Not counted as a transcode slot (those are for viewers), so it gets out of their way
+	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "15", "ffmpeg"}, args(src)...)...)
 	var stderr limitedText
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()

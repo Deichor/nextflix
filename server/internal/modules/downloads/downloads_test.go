@@ -37,7 +37,10 @@ func (f *fakeMedia) Find(_ context.Context, _ Download, avoid []string) (Source,
 
 func (f *fakeMedia) Write(ctx context.Context, _ Download, _ Source, langs []string, _, out string, progress func(float64)) (audio, subs []string, err error) {
 	progress(0.5)
-	if f.block {
+	f.mu.Lock()
+	block := f.block
+	f.mu.Unlock()
+	if block {
 		<-ctx.Done()
 		return nil, nil, ctx.Err()
 	}
@@ -61,9 +64,10 @@ func setup(t *testing.T, m *fakeMedia, maxBytes int64) (*Service, *gin.Engine) {
 	if err := db.AutoMigrate(Models()...); err != nil {
 		t.Fatal(err)
 	}
-	s := NewService(db, Config{Dir: filepath.Join(t.TempDir(), "files"), MaxBytes: maxBytes, Media: m})
+	s := NewService(db, Config{Dir: filepath.Join(t.TempDir(), "files"), MaxBytes: maxBytes})
+	s.freeDisk = func(string) int64 { return 1 << 50 }
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.Start(ctx); err != nil {
+	if err := s.Start(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); time.Sleep(20 * time.Millisecond); sqlDB.Close() })
@@ -220,6 +224,93 @@ func TestSweepDeletesUnusedFiles(t *testing.T) {
 	s.sweep()
 	if _, err := s.Get(d.ID); err == nil {
 		t.Fatal("an unused file was kept")
+	}
+}
+
+func TestFullKeepsTheOtherFiles(t *testing.T) {
+	m := &fakeMedia{}
+	s, r := setup(t, m, 25)
+	saved := waitState(t, s, add(t, r, "1").ID, StateReady)
+	do(r, "GET", "/api/downloads/"+saved.ID+"/file", "")
+	m.mu.Lock()
+	m.size = 30
+	m.mu.Unlock()
+	if d := waitState(t, s, add(t, r, "2").ID, StateFailed); d.Reason != "full" {
+		t.Fatalf("%+v", d)
+	}
+	if _, err := s.Get(saved.ID); err != nil {
+		t.Fatal("a file was deleted for one that never fits")
+	}
+}
+
+func TestOnlyTheWholeFileCountsAsSaved(t *testing.T) {
+	s, r := setup(t, &fakeMedia{}, 0)
+	d := waitState(t, s, add(t, r, "1").ID, StateReady)
+	do(r, "GET", "/api/downloads/"+d.ID+"/file", "", "Range", "bytes=5-")
+	if d, _ = s.Get(d.ID); d.SavedAt != nil {
+		t.Fatal("the last half counts as the file")
+	}
+}
+
+func TestAnotherDeviceGetsAFileItPlays(t *testing.T) {
+	s, r := setup(t, &fakeMedia{}, 0)
+	ask := func(hevc string) string {
+		w := do(r, "POST", "/api/downloads", `{"hevc":`+hevc+`,"items":[{"media_type":"movie","tmdb_id":1,"title":"x"}]}`)
+		var out struct{ Items []Download }
+		if json.Unmarshal(w.Body.Bytes(), &out); len(out.Items) != 1 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return out.Items[0].ID
+	}
+	first := ask("true")
+	waitState(t, s, first, StateReady)
+	plain := ask("false")
+	if plain == first {
+		t.Fatal("a device without HEVC got the HEVC file")
+	}
+	waitState(t, s, plain, StateReady)
+	if ask("false") != plain {
+		t.Fatal("the same request was queued twice")
+	}
+}
+
+func TestOfflineWaitsInTheQueue(t *testing.T) {
+	m := &fakeMedia{findErr: codeError("offline")}
+	s, r := setup(t, m, 0)
+	d := add(t, r, "1")
+	for end := time.Now().Add(5 * time.Second); d.Reason != "offline"; time.Sleep(5 * time.Millisecond) {
+		if d, _ = s.Get(d.ID); time.Now().After(end) {
+			t.Fatalf("%+v", d)
+		}
+	}
+	if d.State != StateQueued {
+		t.Fatalf("%+v", d)
+	}
+	m.mu.Lock()
+	m.findErr = nil
+	m.mu.Unlock()
+	s.poke()
+	waitState(t, s, d.ID, StateReady)
+}
+
+func TestDeletedProfileTakesItsDownloadsAlong(t *testing.T) {
+	m := &fakeMedia{}
+	s, r := setup(t, m, 0)
+	waitState(t, s, add(t, r, "1").ID, StateReady)
+	m.mu.Lock()
+	m.block = true
+	m.mu.Unlock()
+	waitState(t, s, add(t, r, "2").ID, StatePreparing)
+	if err := s.DeleteByProfile(s.db, 1); err != nil {
+		t.Fatal(err)
+	}
+	s.ProfileDeleted(1)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if entries, _ := os.ReadDir(s.cfg.Dir); len(entries) == 0 {
+			return
+		} else if time.Now().After(end) {
+			t.Fatalf("left: %v", entries)
+		}
 	}
 }
 

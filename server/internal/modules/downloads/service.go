@@ -9,8 +9,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gorm.io/gorm"
@@ -19,9 +21,13 @@ import (
 const (
 	keepUnused  = 48 * time.Hour // a file nobody read for this long is deleted
 	sweepEvery  = 30 * time.Minute
-	maxOpen     = 100 // unfinished downloads per profile
+	maxOpen     = 1000 // unfinished downloads per profile
+	offlineWait = time.Minute
+	diskMargin  = int64(2) << 30 // left free for the database beside it
 	defaultSize = int64(60) << 30
 )
+
+const tmpPrefix = "tmp-" // scratch folder of a download, with its id
 
 // Source is a file found for a download.
 type Source struct {
@@ -44,33 +50,37 @@ type Media interface {
 
 type Config struct {
 	Dir      string
-	MaxBytes int64 // all files together; 0 = 60 GB
-	Media    Media
+	MaxBytes int64 // all finished files together; 0 = 60 GB
 }
 
 // Service turns titles into files, one at a time, and deletes them again.
 type Service struct {
-	db   *gorm.DB
-	cfg  Config
-	wake chan struct{}
-	now  func() time.Time
+	db       *gorm.DB
+	cfg      Config
+	media    Media
+	wake     chan struct{}
+	now      func() time.Time
+	freeDisk func(dir string) int64
 
 	mu       sync.Mutex
 	running  string
 	cancel   context.CancelFunc
 	progress float64
 	readers  map[string]int
+	got      map[string]int64 // bytes a device has from the start of a file on
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = defaultSize
 	}
-	return &Service{db: db, cfg: cfg, wake: make(chan struct{}, 1), now: time.Now, readers: map[string]int{}}
+	return &Service{db: db, cfg: cfg, wake: make(chan struct{}, 1), now: time.Now, freeDisk: freeDisk,
+		readers: map[string]int{}, got: map[string]int64{}}
 }
 
 // Start resumes what a restart interrupted and works until ctx ends.
-func (s *Service) Start(ctx context.Context) error {
+func (s *Service) Start(ctx context.Context, m Media) error {
+	s.media = m
 	if err := os.MkdirAll(s.cfg.Dir, 0o755); err != nil {
 		return err
 	}
@@ -106,7 +116,8 @@ func (s *Service) poke() {
 
 var errTooMany = errors.New("too many downloads")
 
-// Add queues items for a profile. A title that is already there in the same quality is kept.
+// Add queues items for a profile. A file that is already there, made the same way and playable on the
+// asking device, is kept; a failed one is tried again the way it is asked for now.
 func (s *Service) Add(profileID uint, items []Download) ([]Download, error) {
 	var open int64
 	if err := s.db.Model(&Download{}).Where("profile_id = ? AND state NOT IN ?", profileID, []string{StateReady, StateFailed}).
@@ -119,21 +130,22 @@ func (s *Service) Add(profileID uint, items []Download) ([]Download, error) {
 	out := make([]Download, 0, len(items))
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		for i, d := range items {
-			var old Download
-			err := tx.Where("profile_id = ? AND media_type = ? AND tmdb_id = ? AND season = ? AND episode = ? AND max_quality = ?",
-				profileID, d.MediaType, d.TmdbID, d.Season, d.Episode, d.MaxQuality).First(&old).Error
-			if err == nil {
-				if old.State == StateFailed {
-					old.State, old.Reason = StateQueued, ""
-					if err := tx.Save(&old).Error; err != nil {
-						return err
-					}
-				}
-				out = append(out, old)
+			var there []Download
+			if err := tx.Where("profile_id = ? AND media_type = ? AND tmdb_id = ? AND season = ? AND episode = ? AND max_quality = ?",
+				profileID, d.MediaType, d.TmdbID, d.Season, d.Episode, d.MaxQuality).Order("created_at").Find(&there).Error; err != nil {
+				return err
+			}
+			if at := slices.IndexFunc(there, func(o Download) bool { return o.State != StateFailed && o.suits(d) }); at >= 0 {
+				out = append(out, there[at])
 				continue
 			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
+			if at := slices.IndexFunc(there, func(o Download) bool { return o.State == StateFailed }); at >= 0 {
+				d.ID, d.ProfileID, d.State, d.CreatedAt = there[at].ID, profileID, StateQueued, there[at].CreatedAt
+				if err := tx.Save(&d).Error; err != nil {
+					return err
+				}
+				out = append(out, d)
+				continue
 			}
 			d.ID, d.ProfileID, d.State = newID(), profileID, StateQueued
 			// Keeps the order of a season within one request
@@ -150,6 +162,11 @@ func (s *Service) Add(profileID uint, items []Download) ([]Download, error) {
 	}
 	s.poke()
 	return out, nil
+}
+
+// suits reports whether the file of o is what d asks for.
+func (o Download) suits(d Download) bool {
+	return (d.HEVC || !o.HEVC) && (d.HDR || !o.HDR) && o.Lang == d.Lang && o.AudioLang == d.AudioLang && o.SubLang == d.SubLang
 }
 
 func (s *Service) List(profileID uint) ([]Download, error) {
@@ -185,37 +202,63 @@ func (s *Service) Delete(id string) error {
 	if err := s.db.Where("id = ?", id).Delete(&Download{}).Error; err != nil {
 		return err
 	}
-	s.mu.Lock()
-	if s.running == id && s.cancel != nil {
-		s.cancel()
-	}
-	s.mu.Unlock()
+	s.stop(id)
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
+func (s *Service) stop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.got, id)
+	if s.running == id && s.cancel != nil {
+		s.cancel()
+	}
+}
+
+// DeleteByProfile removes all rows of a profile inside tx (used by profile deletion).
+func (s *Service) DeleteByProfile(tx *gorm.DB, id uint) error {
+	return tx.Where("profile_id = ?", id).Delete(&Download{}).Error
+}
+
+// ProfileDeleted stops the profile's running download and deletes its files.
+func (s *Service) ProfileDeleted(uint) {
+	s.mu.Lock()
+	id := s.running
+	s.mu.Unlock()
+	if id != "" {
+		if _, err := s.Get(id); errors.Is(err, gorm.ErrRecordNotFound) {
+			s.stop(id)
+		}
+	}
+	s.sweep()
+}
+
 func (s *Service) work(ctx context.Context) {
 	for ctx.Err() == nil {
 		var d Download
 		err := s.db.Where("state = ?", StateQueued).Order("created_at").First(&d).Error
+		wait := time.Minute
 		if err == nil {
-			s.run(ctx, d)
-			continue
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			if s.run(ctx, d) {
+				continue
+			}
+			wait = offlineWait
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Printf("downloads: next: %v", err)
 		}
 		select {
 		case <-ctx.Done():
 		case <-s.wake:
-		case <-time.After(time.Minute):
+		case <-time.After(wait):
 		}
 	}
 }
 
-func (s *Service) run(ctx context.Context, d Download) {
+// run prepares d; false when the internet is away and d waits in the queue for it.
+func (s *Service) run(ctx context.Context, d Download) bool {
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.mu.Lock()
@@ -230,16 +273,20 @@ func (s *Service) run(ctx context.Context, d Download) {
 	started := time.Now()
 	err := s.prepare(jctx, &d)
 	if ctx.Err() != nil {
-		return // the server stops; Start queues it again
+		return true // the server stops; Start queues it again
 	}
 	if jctx.Err() != nil {
 		os.Remove(s.path(d.ID))
-		return
+		return true
+	}
+	if err != nil && reasonOf(err) == "offline" {
+		s.set(d.ID, map[string]any{"state": StateQueued, "reason": "offline"})
+		return false
 	}
 	if err != nil {
 		log.Printf("downloads: %s: %v", label(d), err)
 		s.set(d.ID, map[string]any{"state": StateFailed, "reason": reasonOf(err)})
-		return
+		return true
 	}
 	log.Printf("downloads: %s ready in %s: %s, %d MB, audio %s, subtitles %s", label(d),
 		time.Since(started).Round(time.Second), d.Quality, d.Size>>20, d.Audio, d.Subs)
@@ -248,6 +295,7 @@ func (s *Service) run(ctx context.Context, d Download) {
 	if n == 0 { // deleted in the last moment
 		os.Remove(s.path(d.ID))
 	}
+	return true
 }
 
 func (s *Service) set(id string, v map[string]any) int64 {
@@ -275,9 +323,13 @@ func reasonOf(err error) string {
 // prepare finds the source and writes the file; a source that breaks is replaced once.
 func (s *Service) prepare(ctx context.Context, d *Download) error {
 	var avoid []string
+	var broke error
 	for try := 0; ; try++ {
-		s.set(d.ID, map[string]any{"state": StateFinding})
-		src, err := s.cfg.Media.Find(ctx, *d, avoid)
+		s.set(d.ID, map[string]any{"state": StateFinding, "reason": ""})
+		src, err := s.media.Find(ctx, *d, avoid)
+		if broke != nil && reasonOf(err) == "not_found" {
+			return broke // there is one, but it does not work
+		}
 		if err != nil {
 			return err
 		}
@@ -286,7 +338,7 @@ func (s *Service) prepare(ctx context.Context, d *Download) error {
 			return err
 		}
 		log.Printf("downloads: %s: %q failed, trying another: %v", label(*d), src.Release, err)
-		avoid = append(avoid, src.Hash)
+		avoid, broke = append(avoid, src.Hash), err
 	}
 }
 
@@ -294,18 +346,17 @@ func (s *Service) write(ctx context.Context, d *Download, src Source) error {
 	if err := s.makeRoom(src.Size); err != nil {
 		return err
 	}
-	langs := []string{"en"}
-	if d.Lang == "tr" {
-		langs = []string{"tr", "en"}
+	tmp := filepath.Join(s.cfg.Dir, tmpPrefix+d.ID)
+	if err := os.RemoveAll(tmp); err != nil {
+		return err
 	}
-	tmp, err := os.MkdirTemp(s.cfg.Dir, "tmp-")
-	if err != nil {
+	if err := os.Mkdir(tmp, 0o755); err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
 	s.set(d.ID, map[string]any{"state": StatePreparing, "quality": src.Quality})
 	part := filepath.Join(tmp, "out.mp4")
-	audio, subs, err := s.cfg.Media.Write(ctx, *d, src, langs, tmp, part, func(p float64) {
+	audio, subs, err := s.media.Write(ctx, *d, src, d.subLangs(), tmp, part, func(p float64) {
 		s.mu.Lock()
 		s.progress = p
 		s.mu.Unlock()
@@ -324,6 +375,22 @@ func (s *Service) write(ctx context.Context, d *Download, src Source) error {
 	return nil
 }
 
+// subLangs are the subtitle languages worth having, the one shown first in front.
+func (d Download) subLangs() []string {
+	var out []string
+	add := func(l string) {
+		if l != "" && l != "off" && l != "original" && !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	add(d.SubLang)
+	if d.Lang == "tr" {
+		add("tr")
+	}
+	add("en")
+	return out
+}
+
 func joinLangs(l []string) string {
 	var out []string
 	for _, v := range l {
@@ -334,32 +401,44 @@ func joinLangs(l []string) string {
 	return strings.Join(out, ",")
 }
 
-// makeRoom keeps all files under MaxBytes: ones a device already saved go first.
+// makeRoom keeps all finished files under MaxBytes: ones a device already saved go first, but only
+// when that is enough.
 func (s *Service) makeRoom(need int64) error {
 	var rows []Download
 	if err := s.db.Where("state = ?", StateReady).Order("used_at").Find(&rows).Error; err != nil {
 		return err
 	}
-	used := need
+	over := need - s.cfg.MaxBytes
 	for _, r := range rows {
-		used += r.Size
+		over += r.Size
 	}
+	// While the subtitles are added there are two copies
+	over = max(over, 2*need+diskMargin-s.freeDisk(s.cfg.Dir))
+	var drop []string
 	for _, r := range rows {
-		if used <= s.cfg.MaxBytes {
-			break
+		if over > 0 && r.SavedAt != nil && !s.reading(r.ID) {
+			drop = append(drop, r.ID)
+			over -= r.Size
 		}
-		if r.SavedAt == nil || s.reading(r.ID) {
-			continue
-		}
-		if err := s.Delete(r.ID); err != nil {
+	}
+	if over > 0 {
+		return fmt.Errorf("%w: needs %d MB, %d MB too many", codeError("full"), need>>20, over>>20)
+	}
+	for _, id := range drop {
+		if err := s.Delete(id); err != nil {
 			return err
 		}
-		used -= r.Size
-	}
-	if used > s.cfg.MaxBytes {
-		return fmt.Errorf("%w: needs %d MB", codeError("full"), need>>20)
 	}
 	return nil
+}
+
+func freeDisk(dir string) int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		log.Printf("downloads: free space of %s: %v", dir, err)
+		return 1 << 62
+	}
+	return int64(st.Bavail) * int64(st.Bsize)
 }
 
 func (s *Service) reading(id string) bool {
@@ -368,15 +447,20 @@ func (s *Service) reading(id string) bool {
 	return s.readers[id] > 0
 }
 
-// open and closed bracket a device's read of the file; saved: it got the last byte.
+// open and closed bracket a device's read of the file: it got the bytes from up to to. The file is
+// saved once a device has it from the first byte to the last, in one go or in continued parts.
 func (s *Service) open(id string) {
 	s.mu.Lock()
 	s.readers[id]++
 	s.mu.Unlock()
 }
 
-func (s *Service) closed(id string, saved bool) {
+func (s *Service) closed(id string, from, to, size int64) {
 	s.mu.Lock()
+	if to > from && from <= s.got[id] {
+		s.got[id] = max(s.got[id], to)
+	}
+	saved := s.got[id] >= size
 	if s.readers[id]--; s.readers[id] <= 0 {
 		delete(s.readers, id)
 	}
@@ -407,18 +491,26 @@ func (s *Service) sweep() {
 		}
 		keep[r.ID+".mp4"] = true
 	}
-	s.mu.Lock()
-	busy := s.running != ""
-	s.mu.Unlock()
-	if busy {
-		return // its scratch folder and new file have no ready row yet
-	}
 	entries, _ := os.ReadDir(s.cfg.Dir)
 	for _, e := range entries {
-		ours := strings.HasPrefix(e.Name(), "tmp-") || strings.HasSuffix(e.Name(), ".mp4")
-		if ours && !keep[e.Name()] {
-			os.RemoveAll(filepath.Join(s.cfg.Dir, e.Name()))
+		id, scratch := strings.CutPrefix(e.Name(), tmpPrefix)
+		if !scratch {
+			var file bool
+			if id, file = strings.CutSuffix(e.Name(), ".mp4"); !file || keep[e.Name()] {
+				continue
+			}
 		}
+		s.mu.Lock()
+		busy := s.running == id
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
+		// Asked after running: a job that just ended has set its row to ready before
+		if d, err := s.Get(id); !scratch && (err == nil && d.State == StateReady || err != nil && !errors.Is(err, gorm.ErrRecordNotFound)) {
+			continue
+		}
+		os.RemoveAll(filepath.Join(s.cfg.Dir, e.Name()))
 	}
 }
 
