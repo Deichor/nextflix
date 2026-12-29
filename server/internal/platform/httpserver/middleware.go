@@ -48,11 +48,16 @@ func recovery() gin.HandlerFunc {
 	}
 }
 
-// requestDeadline bounds request contexts. Torrent streams run for a whole movie
-// and manage their own deadlines, so they are skipped.
+// longRequest: torrent streams and downloaded files run for a whole movie and manage their own deadlines.
+func longRequest(path string) bool {
+	return strings.HasPrefix(path, "/api/torrent-stream/") ||
+		(strings.HasPrefix(path, "/api/downloads/") && strings.HasSuffix(path, "/file"))
+}
+
+// requestDeadline bounds request contexts, except those of long requests.
 func requestDeadline() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/torrent-stream/") {
+		if longRequest(c.Request.URL.Path) {
 			c.Next()
 			return
 		}

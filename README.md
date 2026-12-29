@@ -44,6 +44,11 @@ API key or Claude subscription).
 - Picks up where you left off, on any device.
 - Optional **Anime4K** upscaling in the browser that sharpens older and lower-resolution anime.
 
+### Downloads
+
+Save a film, an episode or a whole season to your computer or phone as a normal video file, with subtitles included.
+Pick the quality; Nextflix prepares the file and your browser downloads it.
+
 ### Search that understands you
 
 Search suggests titles as you type and still finds what you meant when there's a typo. Filter by movies or series

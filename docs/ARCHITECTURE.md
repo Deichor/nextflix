@@ -9,7 +9,7 @@ server/                     Go 1.27, gin, gorm + SQLite, go-redis v9   (module n
   internal/platform/        config, database, httpserver, cache, daylog, tmdb, upstream, torbox,
                             localtranslate
   internal/modules/         profiles, progress, ratings, recommendations, top10, catalog, providers,
-                            notifications, streaming, subtitles, segments, images, playbacklog
+                            notifications, streaming, subtitles, segments, images, playbacklog, downloads
 web/                        Next.js 16 (App Router), React 19, TypeScript
   src/app/                  thin routes: export { default } from '@/features/...'
   src/features/<domain>/    screens, components, api/store files of one domain
@@ -59,6 +59,7 @@ docs/                       this folder
 | `segments` | Intro and end credits of an episode for the Skip intro / Next episode prompts: file chapters, then TheIntroDB / IntroDB; see [Skip intro and Next episode](#skip-intro-and-next-episode) | `skip_segments` |
 | `images` | Disk-cached proxy for TMDB images (`GET /tmdb-img/t/p/:size/*file`) plus a home feed warmer; see [Images](#images) | files in `/app/data/img-cache` |
 | `playbacklog` | `POST /api/playback-log`: playback diagnostics from the TV player (waits, freezes, dropped frames, seeks) written as `playback: ...` log lines and daily files, rate limited per IP; read them with `scripts/playback-log.sh`, which adds the server's timing lines of a session's files (see [API.md](API.md#playback-log-modulesplaybacklog)) | daily files in `PLAYBACK_LOG_DIR`, 14 days |
+| `downloads` | Titles saved as MP4 files for a browser to download; see [Downloads](#downloads) | `downloads`, files in `/app/data/downloads` |
 
 A module usually has `model.go`, `repository.go`, `service.go`, `handler.go` and `routes.go` with
 `func Register(api *gin.RouterGroup, s *Service)`. `catalog`, `providers` and `images` have no model or repository; `images.Register` takes the engine itself because its route lives outside `/api`.
@@ -101,6 +102,7 @@ A module usually has `model.go`, `repository.go`, `service.go`, `handler.go` and
 | `search` | `/search` |
 | `surprise` | – ("Surprise me" button and modal, used by `home` and `search`) |
 | `favorites` | `/favorites` (`/my-list` redirects here) |
+| `downloads` | `/downloads`; the download buttons and the navbar link (used by `catalog`, `watch` and `shell`) |
 | `notifications` | `/notifications` |
 | `profiles` | `/profiles` (and `ProfileGate`, which forces a profile pick on every page) |
 | `settings` | `/settings` |
@@ -2254,6 +2256,27 @@ answers `{"lines":[...]}`, same count and order; `GET /health`. The engine is Be
   never mind" and "-5" stay in their sentence.
 - `clean` repairs the output: dashes the source does not have are dropped ("Do not." gave "- Yapmayın."), music signs are
   kept, and a text without a letter or digit comes back as it is. Markup is not understood: send plain text.
+
+## Downloads
+
+`modules/downloads` keeps the queue and the files; `cmd/nextflix/downloads.go` gives it the sources
+(`streaming/download.go`) and the subtitles (`subtitles/download.go`). One title is prepared at a time:
+
+1. The source is picked the way a player's is. If it breaks, one other source is tried.
+2. ffmpeg writes video and audio to a temporary file. The video is copied when the device plays it, otherwise
+   re-encoded; audio becomes AAC (at most 2 tracks).
+3. The subtitle timing hears the dialogue of that file from start to end. It is read from the written file, not from the
+   source: when a source changes its channels midway, ffmpeg restarts the audio filter and pads it again, which moved
+   every later line by that much.
+4. The best Turkish (Turkish profiles) and English subtitles that fit are added as text tracks. One that does not fit is
+   left out, since nobody can correct a file that was already downloaded.
+
+- Speed: ffmpeg reads through a loopback feed (`streaming/downloadfeed.go`) at an even `DOWNLOADS_MAX_MBIT` (40). It
+  waits while a stream starts and takes only what playing streams leave.
+- Space: all files stay under `DOWNLOADS_MAX_GB` (60). Files a device already saved are deleted first, and any file not
+  used for 48 hours.
+- Web (`features/downloads`): the browser that asked saves the file by itself once it is ready. Watching offline inside
+  the web app would need a service worker, which browsers only allow over HTTPS.
 
 ## Anime upscaling (web)
 

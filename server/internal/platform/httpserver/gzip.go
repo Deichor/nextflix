@@ -17,13 +17,13 @@ var gzipPool = sync.Pool{New: func() any {
 }}
 
 // gzipJSON compresses JSON answers under /api/ for clients that accept gzip. Media, ranges, HEAD
-// and the torrent stream routes (video, proxies, thumbnails) are left alone; whether a response
+// and long requests (video, proxies, thumbnails, downloads) are left alone; whether a response
 // is JSON is only known once the handler starts writing, so the writer decides then.
 func gzipJSON() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
 		if r.Method == http.MethodHead || r.Header.Get("Range") != "" || !acceptsGzip(r.Header.Get("Accept-Encoding")) ||
-			!strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/api/torrent-stream/") {
+			!strings.HasPrefix(r.URL.Path, "/api/") || longRequest(r.URL.Path) {
 			c.Next()
 			return
 		}

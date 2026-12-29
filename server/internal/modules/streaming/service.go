@@ -26,6 +26,8 @@ type Config struct {
 	// Online tells whether the server reaches the internet (nil = always): a resolve answers
 	// 503 {code: "offline"} without it instead of "No playable source found"
 	Online func(ctx context.Context) bool
+	// DownloadMbit caps what a download reads, in Mbit/s (0 = no cap)
+	DownloadMbit int
 }
 
 type Service struct {

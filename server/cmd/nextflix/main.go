@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nextflix/internal/modules/catalog"
+	"nextflix/internal/modules/downloads"
 	"nextflix/internal/modules/images"
 	"nextflix/internal/modules/notifications"
 	"nextflix/internal/modules/playbacklog"
@@ -69,6 +70,7 @@ func run() error {
 	models = append(models, streaming.Models()...)
 	models = append(models, subtitles.Models()...)
 	models = append(models, segments.Models()...)
+	models = append(models, downloads.Models()...)
 	if err := database.Migrate(db, models...); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
@@ -156,6 +158,7 @@ func run() error {
 		BitsearchURL:    envOr("BITSEARCH_URL", "https://bitsearch.to"),
 		FlareSolverrURL: envOr("FLARESOLVERR_URL", "http://flaresolverr:8191/v1"),
 		Online:          internet.Online,
+		DownloadMbit:    envInt("DOWNLOADS_MAX_MBIT", 40),
 	})
 	if err := streamingSvc.EnsureSettings(); err != nil {
 		log.Printf("seed indexer settings: %v", err)
@@ -198,6 +201,15 @@ func run() error {
 		},
 	})
 
+	downloadsSvc := downloads.NewService(db, downloads.Config{
+		Dir:      envOr("DOWNLOADS_DIR", "/app/data/downloads"),
+		MaxBytes: int64(envInt("DOWNLOADS_MAX_GB", 60)) << 30,
+		Media:    downloadMedia{streamingSvc, subtitlesSvc},
+	})
+	if err := downloadsSvc.Start(ctx); err != nil {
+		log.Printf("downloads are off: %v", err)
+	}
+
 	r := httpserver.New(cfg, db, internet.Online)
 	httpserver.ServeTVApp(r, os.Getenv("TV_APP_DIR"))
 	images.Register(r, imagesSvc)
@@ -213,6 +225,7 @@ func run() error {
 	streaming.Register(api, streamingSvc)
 	subtitles.Register(api, subtitlesSvc)
 	segments.Register(api, segmentsSvc)
+	downloads.Register(api, downloadsSvc)
 	playbacklog.Register(api, playbacklog.NewService(playbackLogs))
 
 	log.Printf("Nextflix server listening on :%s", cfg.Port)

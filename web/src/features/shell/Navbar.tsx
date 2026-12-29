@@ -7,6 +7,7 @@ import NavigationLink from "@/shared/navigation/NavigationLink";
 import { isCurrentUrl } from "@/shared/navigation/isCurrentUrl";
 import NotificationDropdown from "@/features/notifications/components/NotificationDropdown";
 import { openTitle } from "@/features/catalog/titleModal";
+import DownloadsLink from "@/features/downloads/components/DownloadsLink";
 import ProfileMenu from "@/features/profiles/components/ProfileMenu";
 import BottomTabBar from "@/features/shell/BottomTabBar";
 import { useNavigate } from "@/shared/navigation/useNavigate";
@@ -321,6 +322,8 @@ const Navbar: React.FC<NavbarProps> = ({ onSearch }) => {
               </div>
             )}
           </div>
+
+          <DownloadsLink className={iconBox} />
 
           {/* Notifications */}
           <div className="relative" ref={notificationRef}>

@@ -224,25 +224,7 @@ func streamArgs(src string, start float64, audio int, plan tsVideoPlan, aplan ts
 		args = append(args, "-map", "0:v:0", "-map", fmt.Sprintf("0:a:%d?", audio), "-sn", "-dn", "-map_chapters", "-1")
 	}
 	if track != tsTrackAudio {
-		switch {
-		case plan.copy && plan.hevc:
-			// Browsers only accept HEVC in MP4 with the hvc1 tag (parameter sets in the header)
-			args = append(args, "-c:v", "copy", "-tag:v", "hvc1")
-		case plan.copy:
-			args = append(args, "-c:v", "copy")
-		default:
-			vf := "scale='min(1920,iw)':-2"
-			if plan.tonemap != "" {
-				// HDR to SDR, otherwise 10-bit PQ / HLG video looks washed out as 8-bit H.264
-				vf += ",zscale=tin=" + plan.tonemap + ":min=bt2020nc:pin=bt2020:t=linear:npl=100,format=gbrpf32le," +
-					"zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
-			}
-			// Frames keep the source's times: vfr and a 90 kHz encoder time base (the default
-			// constant rate and 1/fps time base moved them onto a frame grid from t, up to 1.5
-			// frames late)
-			args = append(args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-				"-pix_fmt", "yuv420p", "-vf", vf, "-fps_mode", "vfr", "-enc_time_base:v", "1/90000")
-		}
+		args = append(args, plan.args()...)
 	}
 	if track != tsTrackVideo {
 		args = append(args, aplan.args()...)
@@ -274,4 +256,27 @@ func streamArgs(src string, start float64, audio int, plan tsVideoPlan, aplan ts
 	return append(args, "-use_editlist", "0",
 		"-movflags", movflags+"+frag_discont+negative_cts_offsets", "-frag_duration", "1000000",
 		"-f", "mp4", "pipe:1")
+}
+
+// args are the video output options of the plan.
+func (plan tsVideoPlan) args() []string {
+	switch {
+	case plan.copy && plan.hevc:
+		// Browsers only accept HEVC in MP4 with the hvc1 tag (parameter sets in the header)
+		return []string{"-c:v", "copy", "-tag:v", "hvc1"}
+	case plan.copy:
+		return []string{"-c:v", "copy"}
+	default:
+		vf := "scale='min(1920,iw)':-2"
+		if plan.tonemap != "" {
+			// HDR to SDR, otherwise 10-bit PQ / HLG video looks washed out as 8-bit H.264
+			vf += ",zscale=tin=" + plan.tonemap + ":min=bt2020nc:pin=bt2020:t=linear:npl=100,format=gbrpf32le," +
+				"zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+		}
+		// Frames keep the source's times: vfr and a 90 kHz encoder time base (the default
+		// constant rate and 1/fps time base moved them onto a frame grid from t, up to 1.5
+		// frames late)
+		return []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+			"-pix_fmt", "yuv420p", "-vf", vf, "-fps_mode", "vfr", "-enc_time_base:v", "1/90000"}
+	}
 }

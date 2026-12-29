@@ -36,6 +36,7 @@ import { type TitleDetails, bestTrailer, fetchDetails, httpUrl } from '@/feature
 import { type TitleRef, seedOf, takePlayIntent } from '@/features/catalog/titleModal';
 import { type NfTitle, fetchLogo, fetchRelated, imageUrl } from '@/features/catalog/titles';
 import RatingButtons from '@/features/favorites/components/RatingButtons';
+import DownloadButton from '@/features/downloads/components/DownloadButton';
 import { useFormat, useLocale, useT, intlLocale, type Locale } from '@/shared/i18n';
 import TmdbImage from '@/shared/ui/TmdbImage';
 import { releaseYear } from '@/shared/lib/year';
@@ -281,6 +282,16 @@ export default function TitleDetail({ target, playing, progressKey, onPlay }: Ti
                 item={{ id, mediaType, title, posterPath: details.poster_path || undefined, backdropPath: details.backdrop_path || undefined }}
               />
             )}
+            {!!details && !isTv && (!availability || availability.status === 'available' || availability.status === 'unknown') && (
+              <DownloadButton
+                circle
+                label={t('downloads.download')}
+                items={[{
+                  media_type: 'movie', tmdb_id: id, title: details.title, year: releaseYear(details.release_date),
+                  runtime: details.runtime || undefined, image_path: details.backdrop_path || undefined,
+                }]}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -317,6 +328,7 @@ export default function TitleDetail({ target, playing, progressKey, onPlay }: Ti
           <div className="mt-10 sm:mt-12">
             <SeasonEpisodes
               tmdbId={id}
+              title={details?.title || ''}
               seasons={seasons}
               current={plan.episode}
               entries={entries || []}

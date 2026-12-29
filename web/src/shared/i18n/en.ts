@@ -574,6 +574,21 @@ export const en = {
 
   // Mobile tab bar
   'nav.tabBar': 'Main navigation',
+  'downloads.title': 'Downloads',
+  'downloads.empty': 'Nothing downloaded yet.',
+  'downloads.download': 'Download',
+  'downloads.downloadSeason': 'Download season',
+  'downloads.downloadEpisode': 'Download episode {n}',
+  'downloads.running': 'being prepared',
+  'downloads.ready': 'ready',
+  'downloads.save': 'Save to this device',
+  'downloads.queued': 'Waiting',
+  'downloads.finding': 'Finding the best version',
+  'downloads.offline': 'The server has no internet connection',
+  'downloads.notOut': 'Not released yet',
+  'downloads.notFound': 'No version found',
+  'downloads.full': 'No space left. Delete a download and try again.',
+  'downloads.failed': 'Could not be downloaded',
   'nav.newPopularShort': 'New',
 
   // Search corrections and completions
