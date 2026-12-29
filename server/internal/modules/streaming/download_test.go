@@ -52,6 +52,36 @@ func TestDownloadAudio(t *testing.T) {
 	}
 }
 
+func TestDownloadFeedGoesOnElsewhere(t *testing.T) {
+	defer func(d time.Duration) { tsFeedAgain = d }(tsFeedAgain)
+	tsFeedAgain = time.Millisecond
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer broken.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "swarm") }))
+	defer good.Close()
+	asked := 0
+	f := &downloadFeed{dead: func(err error) { t.Error(err) }, room: func() (float64, bool) { return 0, false },
+		src: func() string {
+			if asked++; asked < 3 {
+				return broken.URL
+			}
+			return good.URL
+		}}
+	url, stop, err := f.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); string(b) != "swarm" {
+		t.Fatalf("%d %q", res.StatusCode, b)
+	}
+}
+
 func TestDownloadFeed(t *testing.T) {
 	body := bytes.Repeat([]byte("0123456789"), 100_000)
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +89,7 @@ func TestDownloadFeed(t *testing.T) {
 	}))
 	defer src.Close()
 	var held atomic.Bool
-	f := &downloadFeed{src: src.URL, dead: func(err error) { t.Error(err) },
+	f := &downloadFeed{src: func() string { return src.URL }, dead: func(err error) { t.Error(err) },
 		room: func() (float64, bool) {
 			if held.Load() {
 				return 0, true

@@ -845,13 +845,13 @@ profile (`X-User-ID` or `profile_id`).
 
 Item: `{id, media_type, tmdb_id, season, episode, title, episode_title, year, image_path, max_quality, hevc, hdr, state,
 reason, quality, size, audio, subs, created_at, saved_at, progress}`. `state` is `queued`, `finding`, `preparing`, `ready` or
-`failed`; `reason` of a failed one is `not_out`, `not_found`, `full` or `error`, and `offline` on a queued one that
-waits for the internet; `progress` is 0..1. `hevc` / `hdr`: made for a device that plays them.
+`failed`; `reason` of a failed one is `not_out`, `not_found`, `full` or `error`, and `offline` or `full` on a queued one that
+waits for the internet or for room; `progress` is 0..1. `hevc` / `hdr`: made for a device that plays them.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/downloads` | 200 `{items: [Item]}` |
-| POST | `/api/downloads` | body `{items: [{media_type, tmdb_id, title, year, runtime, season, episode, episode_title, image_path}], max_quality: 0\|1080\|720, hevc, hdr, audio_lang, sub_lang}` → 202 `{items}`. At most 60 items per request; 429 with 1000 unfinished ones. `audio_lang` is a language code, `"original"` or empty; `sub_lang` a language code, `"off"` or empty (no choice made). A file made with the same settings that the device can play is kept, a failed one is queued again |
+| POST | `/api/downloads` | body `{items: [{media_type, tmdb_id, title, year, runtime, season, episode, episode_title, image_path}], max_quality: 0\|1080\|720, hevc, hdr, audio_lang, sub_lang}` → 202 `{items}`. At most 60 items per request; 429 with 1000 unfinished ones, 503 when the server cannot write its folder. `audio_lang` is a language code, `"original"` or empty; `sub_lang` a language code, `"off"` or empty (no choice made). A file made with the same settings that the device can play is kept, a failed one is queued again |
 | POST | `/api/downloads/:id/retry` | 204; queues a failed item again |
 | DELETE | `/api/downloads/:id` | 204; also stops one that is being prepared |
 | GET | `/api/downloads/:id/file` | the MP4 as an attachment, with ranges; 404 until it is ready |

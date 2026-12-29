@@ -71,6 +71,13 @@ func (s *Service) downloadLang(ctx context.Context, picks []Sub, quota *int) (Do
 	defer cancel()
 	tries := 0
 	for _, it := range picks {
+		vtt, inPlace := s.ownInPlace(ctx, it.ID)
+		if !inPlace {
+			continue
+		}
+		if vtt != nil {
+			return DownloadSub{VTT: vtt}, true
+		}
 		if n, ok := ownStream(it); ok {
 			return DownloadSub{Stream: n}, true
 		}
@@ -92,6 +99,40 @@ func (s *Service) downloadLang(ctx context.Context, picks []Sub, quota *int) (Do
 		}
 	}
 	return DownloadSub{}, false
+}
+
+// ownInPlace applies what is known about the file's own Turkish subtitle, like withOwn for players: ok is
+// false for one with wrong times, vtt is set when its lines had to be moved. Its text is only taken
+// from the cache, reading it again would take the whole source.
+func (s *Service) ownInPlace(ctx context.Context, id string) (vtt []byte, ok bool) {
+	if inner, _, _, wrapped := unwrapSyncID(id); wrapped {
+		id = inner
+	}
+	source, ref, own := s.sync.ownSub(id)
+	if !own {
+		return nil, true
+	}
+	hash, index, _, found := s.sync.ownFile(ctx, source, ref)
+	key, err := syncKey(id, hash, index)
+	if !found || err != nil {
+		return nil, true
+	}
+	v := s.sync.knownOwn(key)
+	if v == nil || v.State == ownFits {
+		return nil, true
+	}
+	if v.State != ownMoved || !s.hasFile(id) {
+		return nil, false
+	}
+	b, err := s.File(ctx, id)
+	if err != nil {
+		return nil, false
+	}
+	shown, _, ok := v.moved(vttCues(b))
+	if !ok || len(shown) == 0 {
+		return nil, false
+	}
+	return renderVTT(shown, false), true
 }
 
 // ownStream is the stream number of an embedded subtitle.

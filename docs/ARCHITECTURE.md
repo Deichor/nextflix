@@ -2275,9 +2275,10 @@ answers `{"lines":[...]}`, same count and order; `GET /health`. The engine is Be
 
 - Speed: ffmpeg reads through a loopback feed (`streaming/downloadfeed.go`) at an even `DOWNLOADS_MAX_MBIT` (40). It
   waits while a stream starts and takes only what playing streams leave.
+  It asks for the address on every reconnect, so a TorBox file that breaks goes on from the swarm.
   A source that gives under 32 KB/s for 3 minutes counts as broken.
 - Space: all files stay under `DOWNLOADS_MAX_GB` (60). To make room, files a device already saved are deleted. Any file
-  not used for 48 hours goes too.
+  not used for 48 hours goes too. A title that has no room yet waits, others go past it.
 - Web (`features/downloads`): the browser that asked saves the file by itself once it is ready. Watching offline inside
   the web app would need a service worker, which browsers only allow over HTTPS.
 

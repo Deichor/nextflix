@@ -95,6 +95,8 @@ func (h handler) add(c *gin.Context) {
 	switch {
 	case errors.Is(err, errTooMany):
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+	case errors.Is(err, errOff):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	case err != nil:
 		fail(c, err)
 	default:
@@ -118,7 +120,12 @@ func (h handler) list(c *gin.Context) {
 }
 
 func (h handler) retry(c *gin.Context) {
-	if err := h.s.Retry(c.Param("id")); err != nil {
+	err := h.s.Retry(c.Param("id"))
+	if errors.Is(err, errOff) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	if err != nil {
 		fail(c, err)
 		return
 	}

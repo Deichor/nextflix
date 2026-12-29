@@ -57,9 +57,19 @@ func (s *Service) FindDownload(ctx context.Context, d DownloadQuery) (DownloadSo
 	if d.MaxQuality == 1080 || d.MaxQuality == 720 {
 		q.maxQ = d.MaxQuality
 	}
-	s.englishTitle(&q)
 	if s.offline(ctx) {
 		return DownloadSource{}, DownloadError{"offline"}
+	}
+	s.englishTitle(&q)
+	// A title in another script needs TMDB's: without one all such titles share a cache key
+	for try := 0; len(tsNormalize(q.title)) == 0; try++ {
+		if try == 5 {
+			return DownloadSource{}, DownloadError{"not_found"}
+		}
+		if err := sleepOr(ctx, 2*time.Second); err != nil {
+			return DownloadSource{}, err
+		}
+		s.englishTitle(&q)
 	}
 	key := tsResolveKey(q)
 	// Asked for by a person: the search must not give way to another title's playback until it fails
@@ -370,9 +380,18 @@ func finishArgs(in, out string, subs []DownloadSub, subOn bool) []string {
 
 // runDownload runs ffmpeg on the source, fed at the speed downloadRoom allows.
 func (s *Service) runDownload(ctx context.Context, d DownloadWrite, args func(src string) []string, frames float64) error {
+	err := s.feedDownload(ctx, d, args, frames)
+	if err != nil && ctx.Err() == nil && s.offline(ctx) {
+		log.Printf("download: no internet: %v", err)
+		return DownloadError{"offline"}
+	}
+	return err
+}
+
+func (s *Service) feedDownload(ctx context.Context, d DownloadWrite, args func(src string) []string, frames float64) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	feed := &downloadFeed{src: s.fileURL(d.Hash, d.Index), dead: cancel,
+	feed := &downloadFeed{src: func() string { return s.fileURL(d.Hash, d.Index) }, dead: cancel,
 		room: func() (float64, bool) { return s.downloadRoom(d.Hash) }}
 	src, stop, err := feed.start()
 	if err != nil {

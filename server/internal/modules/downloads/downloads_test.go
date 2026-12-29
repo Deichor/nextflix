@@ -110,6 +110,18 @@ func waitState(t *testing.T, s *Service, id, state string) Download {
 	return d
 }
 
+func waitReason(t *testing.T, s *Service, id, reason string) Download {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		d, err := s.Get(id)
+		if err == nil && d.Reason == reason {
+			return d
+		} else if time.Now().After(end) {
+			t.Fatalf("want reason %s, got %+v %v", reason, d, err)
+		}
+	}
+}
+
 func TestDownloadIsServedWithRanges(t *testing.T) {
 	s, r := setup(t, &fakeMedia{fails: 1}, 0)
 	d := add(t, r, "5")
@@ -190,11 +202,12 @@ func TestRoomIsMadeOnlyFromSavedFiles(t *testing.T) {
 	s, r := setup(t, m, 25)
 	first := waitState(t, s, add(t, r, "1").ID, StateReady)
 	second := waitState(t, s, add(t, r, "2").ID, StateReady)
-	if d := waitState(t, s, add(t, r, "3").ID, StateFailed); d.Reason != "full" {
-		t.Fatalf("%+v", d)
+	third := waitReason(t, s, add(t, r, "3").ID, "full")
+	if third.State != StateQueued {
+		t.Fatalf("%+v", third)
 	}
 	do(r, "GET", "/api/downloads/"+second.ID+"/file", "")
-	waitState(t, s, add(t, r, "4").ID, StateReady)
+	waitState(t, s, third.ID, StateReady)
 	if _, err := s.Get(second.ID); err == nil {
 		t.Fatal("the saved file was kept")
 	}
@@ -250,6 +263,12 @@ func TestOnlyTheWholeFileCountsAsSaved(t *testing.T) {
 	if d, _ = s.Get(d.ID); d.SavedAt != nil {
 		t.Fatal("the last half counts as the file")
 	}
+	// Download managers fetch parts side by side, in any order
+	do(r, "GET", "/api/downloads/"+d.ID+"/file", "", "Range", "bytes=0-2")
+	do(r, "GET", "/api/downloads/"+d.ID+"/file", "", "Range", "bytes=3-4")
+	if d, _ = s.Get(d.ID); d.SavedAt == nil {
+		t.Fatal("all parts do not count as the file")
+	}
 }
 
 func TestAnotherDeviceGetsAFileItPlays(t *testing.T) {
@@ -277,12 +296,7 @@ func TestAnotherDeviceGetsAFileItPlays(t *testing.T) {
 func TestOfflineWaitsInTheQueue(t *testing.T) {
 	m := &fakeMedia{findErr: codeError("offline")}
 	s, r := setup(t, m, 0)
-	d := add(t, r, "1")
-	for end := time.Now().Add(5 * time.Second); d.Reason != "offline"; time.Sleep(5 * time.Millisecond) {
-		if d, _ = s.Get(d.ID); time.Now().After(end) {
-			t.Fatalf("%+v", d)
-		}
-	}
+	d := waitReason(t, s, add(t, r, "1").ID, "offline")
 	if d.State != StateQueued {
 		t.Fatalf("%+v", d)
 	}
@@ -312,6 +326,22 @@ func TestDeletedProfileTakesItsDownloadsAlong(t *testing.T) {
 			t.Fatalf("left: %v", entries)
 		}
 	}
+}
+
+func TestOffWithoutAFolder(t *testing.T) {
+	s, r := setup(t, &fakeMedia{}, 0)
+	s.on = false
+	if w := do(r, "POST", "/api/downloads", `{"items":[{"media_type":"movie","tmdb_id":1,"title":"x"}]}`); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d", w.Code)
+	}
+}
+
+func TestLostStateIsPreparedAgain(t *testing.T) {
+	s, r := setup(t, &fakeMedia{}, 0)
+	d := waitState(t, s, add(t, r, "1").ID, StateReady)
+	s.db.Model(&Download{}).Where("id = ?", d.ID).Update("state", StatePreparing)
+	s.poke()
+	waitState(t, s, d.ID, StateReady)
 }
 
 func TestBadRequests(t *testing.T) {

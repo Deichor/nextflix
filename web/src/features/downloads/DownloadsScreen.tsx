@@ -41,7 +41,7 @@ function Row({ d }: { d: Download }) {
   const status =
     d.state === 'ready' ? [d.quality, size].filter(Boolean).join(' · ')
     : d.state === 'failed' ? t(REASONS[d.reason ?? 'error'] ?? 'downloads.failed')
-    : d.state === 'queued' ? t(d.reason === 'offline' ? 'downloads.offline' : 'downloads.queued')
+    : d.state === 'queued' ? t(d.reason === 'offline' ? 'downloads.offline' : d.reason === 'full' ? 'downloads.waitingSpace' : 'downloads.queued')
     : d.state === 'finding' ? t('downloads.finding')
     : f.number(d.progress, { style: 'percent' });
 
@@ -73,7 +73,7 @@ function Row({ d }: { d: Download }) {
         </span>
       </button>
       {d.state === 'ready' && (
-        <button type="button" onClick={() => saveFile(d)} aria-label={t('downloads.save')} title={t('downloads.save')} className={ICON_BUTTON}>
+        <button type="button" onClick={() => void saveFile(d)} aria-label={t('downloads.save')} title={t('downloads.save')} className={ICON_BUTTON}>
           <ArrowDownToLine className="h-5 w-5" aria-hidden />
         </button>
       )}

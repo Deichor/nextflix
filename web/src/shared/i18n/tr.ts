@@ -567,6 +567,7 @@ export const tr: Messages = {
   'downloads.ready': 'hazır',
   'downloads.save': 'Bu cihaza kaydet',
   'downloads.queued': 'Sırada',
+  'downloads.waitingSpace': 'Boş yer bekleniyor',
   'downloads.finding': 'En iyi sürüm aranıyor',
   'downloads.offline': 'Sunucunun internet bağlantısı yok',
   'downloads.notOut': 'Henüz yayınlanmadı',

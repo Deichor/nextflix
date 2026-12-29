@@ -15,7 +15,7 @@ import (
 // Config.DownloadMbit, and beside playing streams only what they leave of the line. Pausing ffmpeg
 // instead fills the line in bursts, which others at home notice as lag.
 type downloadFeed struct {
-	src  string
+	src  func() string // asked for each request: a TorBox file that breaks goes on from the swarm
 	room func() (bytesPerSec float64, limited bool)
 	dead func(error) // the source went silent
 
@@ -39,6 +39,8 @@ const (
 	tsFeedTries = 10
 )
 
+var tsFeedAgain = 3 * time.Second
+
 var tsFeedClient = &http.Client{Transport: &http.Transport{DisableCompression: true, ResponseHeaderTimeout: tsDownloadStall}}
 
 // start serves the source until stop is called; url is what ffmpeg reads.
@@ -53,15 +55,11 @@ func (f *downloadFeed) start() (url string, stop func(), err error) {
 }
 
 func (f *downloadFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, f.src, nil)
-	if err != nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if v := r.Header.Get("Range"); v != "" {
-		req.Header.Set("Range", v)
-	}
-	res, err := tsFeedClient.Do(req)
+	res, err := f.open(r)
 	if err != nil {
 		http.Error(w, "source unavailable", http.StatusBadGateway)
 		return
@@ -98,6 +96,33 @@ func (f *downloadFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				panic(http.ErrAbortHandler) // ffmpeg reconnects where it was
 			}
 			return
+		}
+	}
+}
+
+// open asks the source, again while it cannot answer: ffmpeg itself gives up within seconds.
+func (f *downloadFeed) open(r *http.Request) (*http.Response, error) {
+	for try := 1; ; try++ {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, f.src(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if v := r.Header.Get("Range"); v != "" {
+			req.Header.Set("Range", v)
+		}
+		res, err := tsFeedClient.Do(req)
+		if err == nil && res.StatusCode < http.StatusInternalServerError {
+			return res, nil
+		}
+		if err == nil {
+			res.Body.Close()
+			err = errors.New(res.Status)
+		}
+		if try == tsFeedTries {
+			return nil, err
+		}
+		if err := sleepOr(r.Context(), tsFeedAgain); err != nil {
+			return nil, err
 		}
 	}
 }

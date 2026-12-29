@@ -93,11 +93,19 @@ function saveWaiting() {
   if (!next) return;
   // Taken off first, so another tab does not save it too
   writeWaiting(waiting.filter(id => id !== next.id));
-  saveFile(next);
+  openFile(next);
+}
+
+/** Saves a file that is still on the server; opening a deleted one would leave the app. */
+export async function saveFile(d: Download): Promise<void> {
+  writeWaiting(readWaiting().filter(id => id !== d.id));
+  const asked = Date.now();
+  await refreshDownloads();
+  if (loadedAt >= asked && items.some(x => x.id === d.id && x.state === 'ready')) openFile(d);
 }
 
 /** Hands the file to the browser's own download manager. */
-export function saveFile(d: Download) {
+function openFile(d: Download) {
   const a = document.createElement('a');
   a.href = `${getApiUrl()}/api/downloads/${d.id}/file`;
   a.download = '';
@@ -222,6 +230,7 @@ export function useDownloads(): Download[] {
     const onShow = () => { if (document.visibilityState === 'visible') reload(); };
     // Every episode row uses this: rows that appear together share one request
     if (getActiveProfileId() !== owner || Date.now() - loadedAt > POLL_MS) reload();
+    else schedule(); // the timer ended with the last page
     window.addEventListener(PROFILE_EVENT, reload);
     document.addEventListener('visibilitychange', onShow);
     return () => {

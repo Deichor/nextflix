@@ -583,6 +583,7 @@ export const en = {
   'downloads.ready': 'ready',
   'downloads.save': 'Save to this device',
   'downloads.queued': 'Waiting',
+  'downloads.waitingSpace': 'Waiting for free space',
   'downloads.finding': 'Finding the best version',
   'downloads.offline': 'The server has no internet connection',
   'downloads.notOut': 'Not released yet',

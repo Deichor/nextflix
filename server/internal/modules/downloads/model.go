@@ -32,7 +32,7 @@ type Download struct {
 	SubLang    string `json:"-"` // the player's subtitle choice ("off", a language, "" = none made)
 
 	State string `json:"state"`
-	// Why it failed (queued: what it waits for): offline, not_out, not_found, full, error
+	// Why it failed (queued: what it waits for, offline or full): offline, not_out, not_found, full, error
 	Reason  string `json:"reason,omitempty"`
 	Quality string `json:"quality,omitempty"`
 	Size    int64  `json:"size,omitempty"`

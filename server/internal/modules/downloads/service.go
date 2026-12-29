@@ -1,12 +1,14 @@
 package downloads
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,7 +69,9 @@ type Service struct {
 	cancel   context.CancelFunc
 	progress float64
 	readers  map[string]int
-	got      map[string]int64 // bytes a device has from the start of a file on
+	got      map[string][]span // parts of a file that devices have, sorted and apart
+	noRoom   map[string]bool   // queued ones that wait until a file goes
+	on       bool
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
@@ -75,7 +79,7 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 		cfg.MaxBytes = defaultSize
 	}
 	return &Service{db: db, cfg: cfg, wake: make(chan struct{}, 1), now: time.Now, freeDisk: freeDisk,
-		readers: map[string]int{}, got: map[string]int64{}}
+		readers: map[string]int{}, got: map[string][]span{}, noRoom: map[string]bool{}}
 }
 
 // Start resumes what a restart interrupted and works until ctx ends.
@@ -89,6 +93,7 @@ func (s *Service) Start(ctx context.Context, m Media) error {
 		return err
 	}
 	s.sweep()
+	s.on = true
 	go s.work(ctx)
 	go func() {
 		t := time.NewTicker(sweepEvery)
@@ -114,11 +119,17 @@ func (s *Service) poke() {
 	}
 }
 
-var errTooMany = errors.New("too many downloads")
+var (
+	errTooMany = errors.New("too many downloads")
+	errOff     = errors.New("downloads are off")
+)
 
 // Add queues items for a profile. A file that is already there, made the same way and playable on the
 // asking device, is kept; a failed one is tried again the way it is asked for now.
 func (s *Service) Add(profileID uint, items []Download) ([]Download, error) {
+	if !s.on {
+		return nil, errOff
+	}
 	var open int64
 	if err := s.db.Model(&Download{}).Where("profile_id = ? AND state NOT IN ?", profileID, []string{StateReady, StateFailed}).
 		Count(&open).Error; err != nil {
@@ -191,6 +202,9 @@ func (s *Service) Get(id string) (Download, error) {
 }
 
 func (s *Service) Retry(id string) error {
+	if !s.on {
+		return errOff
+	}
 	err := s.db.Model(&Download{}).Where("id = ? AND state = ?", id, StateFailed).
 		Updates(map[string]any{"state": StateQueued, "reason": ""}).Error
 	s.poke()
@@ -206,7 +220,19 @@ func (s *Service) Delete(id string) error {
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	s.roomFreed()
 	return nil
+}
+
+// roomFreed lets the ones without room try again.
+func (s *Service) roomFreed() {
+	s.mu.Lock()
+	waiting := len(s.noRoom) > 0
+	clear(s.noRoom)
+	s.mu.Unlock()
+	if waiting {
+		s.poke()
+	}
 }
 
 func (s *Service) stop(id string) {
@@ -239,7 +265,15 @@ func (s *Service) ProfileDeleted(uint) {
 func (s *Service) work(ctx context.Context) {
 	for ctx.Err() == nil {
 		var d Download
-		err := s.db.Where("state = ?", StateQueued).Order("created_at").First(&d).Error
+		// Nothing runs here: these are left from an update the database refused
+		if err := s.db.Model(&Download{}).Where("state IN ?", []string{StateFinding, StatePreparing}).
+			Update("state", StateQueued).Error; err != nil {
+			log.Printf("downloads: requeue: %v", err)
+		}
+		s.mu.Lock()
+		skip := append(slices.Collect(maps.Keys(s.noRoom)), "")
+		s.mu.Unlock()
+		err := s.db.Where("state = ? AND id NOT IN ?", StateQueued, skip).Order("created_at").First(&d).Error
 		wait := time.Minute
 		if err == nil {
 			if s.run(ctx, d) {
@@ -270,6 +304,10 @@ func (s *Service) run(ctx context.Context, d Download) bool {
 		s.mu.Unlock()
 	}()
 
+	// Deleted before it was known as running
+	if _, err := s.Get(d.ID); errors.Is(err, gorm.ErrRecordNotFound) {
+		return true
+	}
 	started := time.Now()
 	err := s.prepare(jctx, &d)
 	if ctx.Err() != nil {
@@ -282,6 +320,11 @@ func (s *Service) run(ctx context.Context, d Download) bool {
 	if err != nil && reasonOf(err) == "offline" {
 		s.set(d.ID, map[string]any{"state": StateQueued, "reason": "offline"})
 		return false
+	}
+	if errors.Is(err, errNoRoom) {
+		log.Printf("downloads: %s: %v", label(d), err)
+		s.set(d.ID, map[string]any{"state": StateQueued, "reason": "full"})
+		return true
 	}
 	if err != nil {
 		log.Printf("downloads: %s: %v", label(d), err)
@@ -299,12 +342,17 @@ func (s *Service) run(ctx context.Context, d Download) bool {
 }
 
 func (s *Service) set(id string, v map[string]any) int64 {
-	res := s.db.Model(&Download{}).Where("id = ?", id).Updates(v)
-	if res.Error != nil {
+	for try := 1; ; try++ {
+		res := s.db.Model(&Download{}).Where("id = ?", id).Updates(v)
+		if res.Error == nil {
+			return res.RowsAffected
+		}
 		log.Printf("downloads: save %s: %v", id, res.Error)
-		return -1
+		if try == 3 {
+			return -1
+		}
+		time.Sleep(time.Second)
 	}
-	return res.RowsAffected
 }
 
 type codeError string
@@ -343,7 +391,17 @@ func (s *Service) prepare(ctx context.Context, d *Download) error {
 }
 
 func (s *Service) write(ctx context.Context, d *Download, src Source) error {
-	if err := s.makeRoom(src.Size); err != nil {
+	// Noted first, so room that is freed meanwhile counts
+	s.mu.Lock()
+	s.noRoom[d.ID] = true
+	s.mu.Unlock()
+	err := s.makeRoom(src.Size)
+	if !errors.Is(err, errNoRoom) {
+		s.mu.Lock()
+		delete(s.noRoom, d.ID)
+		s.mu.Unlock()
+	}
+	if err != nil {
 		return err
 	}
 	tmp := filepath.Join(s.cfg.Dir, tmpPrefix+d.ID)
@@ -401,8 +459,10 @@ func joinLangs(l []string) string {
 	return strings.Join(out, ",")
 }
 
+var errNoRoom = fmt.Errorf("no room yet: %w", codeError("full"))
+
 // makeRoom keeps all finished files under MaxBytes: ones a device already saved go first, but only
-// when that is enough.
+// when that is enough. errNoRoom: it fits once other files are saved or deleted.
 func (s *Service) makeRoom(need int64) error {
 	var rows []Download
 	if err := s.db.Where("state = ?", StateReady).Order("used_at").Find(&rows).Error; err != nil {
@@ -415,11 +475,17 @@ func (s *Service) makeRoom(need int64) error {
 	// While the subtitles are added there are two copies
 	over = max(over, 2*need+diskMargin-s.freeDisk(s.cfg.Dir))
 	var drop []string
+	var kept int64
 	for _, r := range rows {
 		if over > 0 && r.SavedAt != nil && !s.reading(r.ID) {
 			drop = append(drop, r.ID)
 			over -= r.Size
+		} else {
+			kept += r.Size
 		}
+	}
+	if over > 0 && over <= kept {
+		return errNoRoom
 	}
 	if over > 0 {
 		return fmt.Errorf("%w: needs %d MB, %d MB too many", codeError("full"), need>>20, over>>20)
@@ -448,7 +514,7 @@ func (s *Service) reading(id string) bool {
 }
 
 // open and closed bracket a device's read of the file: it got the bytes from up to to. The file is
-// saved once a device has it from the first byte to the last, in one go or in continued parts.
+// saved once devices have all of it, in one go or in parts.
 func (s *Service) open(id string) {
 	s.mu.Lock()
 	s.readers[id]++
@@ -457,10 +523,10 @@ func (s *Service) open(id string) {
 
 func (s *Service) closed(id string, from, to, size int64) {
 	s.mu.Lock()
-	if to > from && from <= s.got[id] {
-		s.got[id] = max(s.got[id], to)
+	if to > from {
+		s.got[id] = addSpan(s.got[id], span{from, to})
 	}
-	saved := s.got[id] >= size
+	saved := len(s.got[id]) == 1 && s.got[id][0].from == 0 && s.got[id][0].to >= size
 	if s.readers[id]--; s.readers[id] <= 0 {
 		delete(s.readers, id)
 	}
@@ -470,10 +536,29 @@ func (s *Service) closed(id string, from, to, size int64) {
 		v["saved_at"] = s.now()
 	}
 	s.set(id, v)
+	s.roomFreed()
+}
+
+type span struct{ from, to int64 }
+
+// addSpan keeps the spans sorted, joining those that touch.
+func addSpan(have []span, add span) []span {
+	out := make([]span, 0, len(have)+1)
+	for _, h := range have {
+		if h.to < add.from || h.from > add.to {
+			out = append(out, h)
+		} else {
+			add = span{min(add.from, h.from), max(add.to, h.to)}
+		}
+	}
+	out = append(out, add)
+	slices.SortFunc(out, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	return out
 }
 
 // sweep deletes unused files and what is left on disk without a row.
 func (s *Service) sweep() {
+	defer s.roomFreed() // other files on the disk come and go too
 	var rows []Download
 	if err := s.db.Where("state = ?", StateReady).Find(&rows).Error; err != nil {
 		log.Printf("downloads: sweep: %v", err)
