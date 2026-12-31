@@ -53,10 +53,10 @@ function updateFade(box: HTMLElement | null) {
   box.classList.toggle('has-more', content.offsetTop + content.offsetHeight - off > box.clientHeight + 4);
 }
 
-export default function SearchScreen() {
+export default function SearchScreen({ spoken = '' }: { spoken?: string }) {
   const t = useT();
   const router = useRouter();
-  const [query, setQuery] = useEntryState('query', '');
+  const [query, setQuery] = useEntryState('query', spoken);
   const [filters, setFilters] = useEntryState<SearchFilters>('filters', NO_FILTERS);
   const [results, setResults] = useEntryState<Title[] | null>('results', null);
   const [resultsFor, setResultsFor] = useEntryState('resultsFor', '');
@@ -242,6 +242,13 @@ export default function SearchScreen() {
     const top = box && box.querySelector<HTMLElement>('[data-scroll-content] > div');
     if (top && !box.contains(document.activeElement)) ensureVisible(top, false);
   }, [shown]);
+
+  // A spoken search goes on in its results, unless the viewer already moved
+  useEffect(() => {
+    if (!spoken || entry.state.spokenDone || !results || resultsFor !== wanted) return;
+    entry.state.spokenDone = true;
+    if (results.length && entry.focusId === 'kbd-a') focusById(`search:${results[0].key}`);
+  }, [spoken, entry, results, resultsFor, wanted]);
 
   const heading = q ? t('search.results') : filtered ? t('search.browse') : t('search.popular');
 

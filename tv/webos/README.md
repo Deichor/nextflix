@@ -130,6 +130,10 @@ must allow the LAN to reach port 8252 (see the root docs).
   (`/api/catalog/discover`, the next page loads near the end of the grid); with text they narrow the search results.
   The results use the full height on the right (4 columns); Right from the left column enters them, Left from the
   first column returns to the element last focused on the left.
+- Voice search: the remote's mic button. webOS recognizes the speech and relaunches the app with the text
+  (`inAppVoiceIntent` in `appinfo.json`, read in `lib/voiceSearch.ts`); Search opens with it over any screen, also over
+  the player. LG does not document the field; reported to work for Developer Mode apps on webOS 26. The app cannot
+  record the mic itself (LG blocks it), so the mic key on the on-screen keyboard still opens the TV's own keyboard.
 - Surprise me (Home: Down past the last row, a centered button; the hero explains it while focused): one title per
   press with the reason (close to the taste "Because you loved …", a new pick in a liked genre, or "Something
   completely different"), Play (detail page with autoplay), Details and **Something else** for the next pick. Back

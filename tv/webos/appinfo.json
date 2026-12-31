@@ -10,5 +10,7 @@
   "bgColor": "#141414",
   "iconColor": "#141414",
   "resolution": "1920x1080",
-  "disableBackHistoryAPI": true
+  "disableBackHistoryAPI": true,
+  "inAppSearchParams": "{\"contentTarget\":\"q=$SEARCH_KEYWORD\"}",
+  "inAppVoiceIntent": "{\"contentTarget\":{\"intent\":\"$INTENT\",\"intentParam\":\"$INTENT_PARAM\",\"languageCode\":\"$LANG_CODE\",\"voiceEngine\":\"$VOICE_ENGINE\"}}"
 }

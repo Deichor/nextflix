@@ -2,6 +2,7 @@
 # Drives the dev server (scripts/dev.sh) with arrow keys in headless Chrome; screenshots in out/screens/.
 # PLAY=1 also plays "Night of the Living Dead" (1968, public domain) for a minute.
 # SCRIPT=intro runs scripts/intro.mjs instead (opening animation frames, skip, sting level).
+# SCRIPT=voice runs scripts/voice.mjs (searches started by the remote's mic button).
 # SERVER_URL overrides the API address (default http://192.168.1.221:8252).
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
