@@ -1806,6 +1806,96 @@ p {
   margin-bottom: 3rem;
 }
 
+/* ---- Voice search ---- */
+
+.voice-panel {
+  flex-direction: column;
+  background: rgba(0, 0, 0, 0.9);
+  text-align: center;
+}
+
+.voice-orb {
+  position: relative;
+  width: 15rem;
+  height: 15rem;
+  margin: 6rem 0 9rem;
+}
+
+.voice-disc,
+.voice-ring {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+}
+
+.voice-disc {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--red);
+}
+
+.voice-disc svg {
+  width: 6rem;
+  height: 6rem;
+}
+
+.voice-ring {
+  background: var(--red);
+  opacity: 0;
+}
+
+.voice-orb.is-opening .voice-disc {
+  opacity: 0.55;
+}
+
+.voice-orb.is-off .voice-disc {
+  background: var(--card);
+  color: var(--muted);
+}
+
+.voice-orb.is-listening .voice-disc {
+  animation: voice-beat 1.2s ease-in-out infinite;
+}
+
+.voice-orb.is-listening .voice-ring {
+  animation: voice-ring 2.4s ease-out infinite;
+}
+
+.voice-orb.is-listening .voice-ring:nth-child(2) {
+  animation-delay: 0.8s;
+}
+
+.voice-orb.is-listening .voice-ring:nth-child(3) {
+  animation-delay: 1.6s;
+}
+
+@keyframes voice-ring {
+  from { opacity: 0.45; transform: scale(1); }
+  to { opacity: 0; transform: scale(2.1); }
+}
+
+@keyframes voice-beat {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+.voice-title {
+  max-width: 120rem;
+  margin: 0 0 1.4rem;
+  font-size: 4rem;
+  font-weight: 600;
+}
+
+.voice-hint {
+  margin: 0 0 4rem;
+  color: var(--muted);
+  font-size: 2rem;
+}
+
 /* ---- Player ---- */
 
 .player {

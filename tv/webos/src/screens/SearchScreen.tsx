@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search } from 'lucide-react';
 import Keyboard from '../components/Keyboard';
 import SideNav from '../components/SideNav';
 import Spinner from '../components/Spinner';
+import VoicePanel from '../components/VoicePanel';
 import { CardImage } from '../components/Row';
 import { homeFeedsCached, unique, type Title } from '../lib/catalog';
 import {
@@ -64,6 +65,7 @@ export default function SearchScreen({ spoken = '' }: { spoken?: string }) {
   const [didYouMean, setDidYouMean] = useEntryState('didYouMean', '');
   const [completions, setCompletions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
   const [voice, setVoice] = useState(false);
   const voiceRef = useRef<HTMLInputElement>(null);
   const moreRef = useRef(false);
@@ -203,7 +205,7 @@ export default function SearchScreen({ spoken = '' }: { spoken?: string }) {
     });
   }, [entry]);
 
-  // Voice typing: a real text field opens the TV keyboard, and its mic (or the remote's mic button)
+  // Fallback of the voice panel: a real text field opens the TV keyboard, and its mic (or the remote's mic button)
   // dictates into the focused field. Enter or Back closes it.
   useEffect(() => {
     if (!voice) return;
@@ -244,17 +246,31 @@ export default function SearchScreen({ spoken = '' }: { spoken?: string }) {
   }, [shown]);
 
   // A spoken search goes on in its results, unless the viewer already moved
+  if (!('jump' in entry.state)) entry.state.jump = !!spoken;
   useEffect(() => {
-    if (!spoken || entry.state.spokenDone || !results || resultsFor !== wanted) return;
-    entry.state.spokenDone = true;
-    if (results.length && entry.focusId === 'kbd-a') focusById(`search:${results[0].key}`);
-  }, [spoken, entry, results, resultsFor, wanted]);
+    if (!entry.state.jump || listening || !results || resultsFor !== wanted) return;
+    entry.state.jump = false;
+    if (results.length && (entry.focusId === 'kbd-a' || entry.focusId === 'kbd-mic')) focusById(`search:${results[0].key}`);
+  }, [entry, listening, results, resultsFor, wanted]);
+
+  const closeListening = useCallback(() => {
+    setListening(false);
+    requestAnimationFrame(() => focusById('kbd-mic'));
+  }, []);
+  const heard = (text: string) => {
+    entry.state.jump = true;
+    setQuery(text.slice(0, 60));
+    closeListening();
+  };
 
   const heading = q ? t('search.results') : filtered ? t('search.browse') : t('search.popular');
 
   return (
     <div className="screen search-screen">
       <SideNav active="search" />
+      {listening && (
+        <VoicePanel onText={heard} onClose={closeListening} onKeyboard={() => { setListening(false); setVoice(true); }} />
+      )}
       <div
         className="search-left"
         ref={leftRef}
@@ -285,7 +301,7 @@ export default function SearchScreen({ spoken = '' }: { spoken?: string }) {
         </div>
         <div className="search-left-scroll" ref={scrollRef} data-scroll-y="edge" data-scroll-pad="4.5">
           <div data-scroll-content>
-            <Keyboard layout="search" value={query} onChange={setQuery} max={60} onVoice={() => setVoice(true)} />
+            <Keyboard layout="search" value={query} onChange={setQuery} max={60} onVoice={() => setListening(true)} />
             {completions.length > 0 && (
               <div className="search-suggest">
                 {completions.map((s, i) => (
