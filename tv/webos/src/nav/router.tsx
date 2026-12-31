@@ -11,7 +11,8 @@ export type Route =
   | { name: 'addProfile'; count: number }
   | { name: 'editProfile'; profile: Profile }
   | { name: 'surprise' }
-  | { name: Tab }
+  /** `query`: a voice search to start with (search only) */
+  | { name: Tab; query?: string }
   | { name: 'detail'; id: number; type: MediaType; autoplay?: boolean };
 
 export interface Entry {

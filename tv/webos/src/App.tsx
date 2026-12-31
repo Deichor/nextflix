@@ -7,6 +7,7 @@ import { I18nContext, makeI18n } from './lib/i18n';
 import { playSting, takeIntro, whenOnScreen } from './lib/intro';
 import { getProfileId, profileLocale, setProfile, type Profile } from './lib/profile';
 import type { PlayRequest } from './lib/stream';
+import { onVoiceSearch, takeVoiceSearch } from './lib/voiceSearch';
 import { exitApp } from './lib/webos';
 import { EntryProvider, RouterProvider, useRouter, type Entry } from './nav/router';
 import { PlayerContext } from './nav/player';
@@ -24,6 +25,8 @@ import SurpriseScreen from './screens/SurpriseScreen';
 import TvShowsScreen from './screens/TvShowsScreen';
 
 const TABS = ['home', 'search', 'movies', 'tv', 'settings'];
+// A voice search waits until these are done: it needs a server and a profile
+const BEFORE_HOME = ['setup', 'profiles', 'addProfile'];
 
 interface ScreenProps {
   entry: Entry;
@@ -39,7 +42,7 @@ function Screen({ entry, onPickProfile, onProfileSaved }: ScreenProps) {
     case 'addProfile': return <AddProfileScreen count={r.count} />;
     case 'editProfile': return <AddProfileScreen count={0} edit={r.profile} onSaved={onProfileSaved} />;
     case 'home': return <HomeScreen />;
-    case 'search': return <SearchScreen />;
+    case 'search': return <SearchScreen spoken={r.query} />;
     case 'movies': return <MoviesScreen />;
     case 'tv': return <TvShowsScreen />;
     case 'settings': return <SettingsScreen />;
@@ -87,6 +90,22 @@ function Shell({ onLocale }: { onLocale: (p: Profile) => void }) {
       }
     });
   }, [router, top, exitAsk]);
+
+  // The remote's mic button: the spoken title opens in Search, over whatever is on screen (Back returns there)
+  useEffect(() => {
+    const open = () => {
+      if (BEFORE_HOME.indexOf(top.route.name) >= 0) return;
+      const query = takeVoiceSearch();
+      if (!query) return;
+      setExitAsk(false);
+      setPlay(null);
+      const route = { name: 'search' as const, query };
+      if (top.route.name === 'search') router.replace(route);
+      else router.push(route);
+    };
+    open();
+    return onVoiceSearch(open);
+  }, [router, top]);
 
   const player = useMemo(() => ({
     open: (req: PlayRequest, onClosed?: () => void) => setPlay({ req, onClosed, focus: focusedId() }),
