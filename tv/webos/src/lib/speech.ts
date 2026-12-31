@@ -1,7 +1,7 @@
 // The browser's own speech recognition (Web Speech API). Works in desktop browsers, also over plain http;
 // LG refuses the microphone to sideloaded TV apps on webOS 26.
 
-export type SpeechFailure = 'blocked' | 'silent' | 'failed';
+export type SpeechFailure = 'unsupported' | 'blocked' | 'noMic' | 'silent' | 'failed';
 
 export interface SpeechHandlers {
   /** the microphone is open */
@@ -28,7 +28,7 @@ const SILENCE_MS = 15000;
 const FAILURES: Record<string, SpeechFailure> = {
   'not-allowed': 'blocked',
   'service-not-allowed': 'blocked',
-  'audio-capture': 'blocked',
+  'audio-capture': 'noMic',
   'no-speech': 'silent',
 };
 
@@ -58,7 +58,7 @@ export function listen(lang: string, on: SpeechHandlers): () => void {
   };
 
   if (!Ctor) {
-    timer = window.setTimeout(() => finish('blocked'), 0);
+    timer = window.setTimeout(() => finish('unsupported'), 0);
     return stop;
   }
   try {

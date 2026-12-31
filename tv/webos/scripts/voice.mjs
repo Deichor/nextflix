@@ -123,6 +123,11 @@ async function panel() {
   await page.keyboard.press('Escape');
   check(await gone(page, '.voice-panel') && await page.evaluate(() => window.aborted), 'Back closes it and stops the microphone');
   check(await focusIs(page, 'kbd-mic'), 'focus returns to the mic key');
+
+  await page.evaluate(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
+  await press();
+  check(await titleIs('This browser cannot recognize speech'), 'a browser without speech recognition (Firefox) is named as the reason');
+  await page.screenshot({ path: `${OUT}/voice-unsupported.png` });
 }
 
 await Promise.all([warm(), cold(), plain(), panel()].map(p => p.catch(e => check(false, String(e)))));

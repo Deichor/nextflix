@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Mic, MicOff } from 'lucide-react';
-import { useI18n } from '../lib/i18n';
+import { useI18n, type MessageKey } from '../lib/i18n';
 import { listen, type SpeechFailure } from '../lib/speech';
 import { isBack, isWebOS } from '../lib/webos';
 import { focusDefault, pushKeyHandler } from '../nav/spatial';
@@ -14,6 +14,15 @@ interface VoicePanelProps {
 
 type State = 'opening' | 'listening' | SpeechFailure;
 
+// Title and hint
+const FAILED: Record<SpeechFailure, [MessageKey, MessageKey]> = {
+  unsupported: ['voice.unsupported', 'voice.otherBrowser'],
+  blocked: ['voice.blocked', 'voice.allowPage'],
+  noMic: ['voice.noMic', 'voice.connectMic'],
+  silent: ['voice.silent', 'voice.say'],
+  failed: ['voice.failed', 'voice.tryLater'],
+};
+
 // The installed app gets the remote's mic button (lib/voiceSearch.ts), a page in a browser does not
 const installed = window.location.protocol === 'file:';
 
@@ -23,6 +32,7 @@ export default function VoicePanel({ onText, onClose, onKeyboard }: VoicePanelPr
   const [heard, setHeard] = useState('');
   const [attempt, setAttempt] = useState(0);
   const failed = state !== 'opening' && state !== 'listening';
+  const retry = failed && state !== 'unsupported';
 
   useEffect(() => {
     setState('opening');
@@ -50,13 +60,10 @@ export default function VoicePanel({ onText, onClose, onKeyboard }: VoicePanelPr
 
   const title = state === 'opening' ? t('voice.opening')
     : state === 'listening' ? heard || t('voice.listening')
-    : state === 'silent' ? t('voice.silent')
-    : state === 'blocked' ? t('voice.blocked')
-    : t('voice.failed');
+    : t(FAILED[state][0]);
   const hint = state === 'opening' ? t('voice.allow')
     : state === 'listening' ? t('voice.say')
-    : installed ? t('voice.useRemote')
-    : state === 'blocked' ? t('voice.checkMic') : t('voice.say');
+    : t(installed ? 'voice.useRemote' : FAILED[state][1]);
 
   return (
     <div className="dialog-backdrop voice-panel" data-nav-layer="voice">
@@ -69,7 +76,7 @@ export default function VoicePanel({ onText, onClose, onKeyboard }: VoicePanelPr
       <h2 className="voice-title">{title}</h2>
       <p className="voice-hint">{hint}</p>
       <div className="dialog-buttons">
-        {failed && (
+        {retry && (
           <button type="button" className="btn btn-primary" data-nav data-nav-default onClick={() => setAttempt(attempt + 1)}>
             {t('common.retry')}
           </button>
